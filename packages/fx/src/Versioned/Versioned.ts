@@ -409,7 +409,7 @@ export function transform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
   input: Versioned<R0, E0, A, E, R, B, E2, R2>,
   transformFx: (fx: Fx.Fx<A, E, R>) => Fx.Fx<C, E3, R3>,
   transformGet: (effect: Effect.Effect<B, E2, R2>) => Effect.Effect<D, E4, R4>,
-): Versioned<never, never, C, E3, R3, D, E0 | E4, R0 | R4> {
+): Versioned<R0, E0, C, E3, R3, D, E0 | E4, R0 | R4> {
   if (isVersionedTransform(input)) {
     return new VersionedTransform(
       input.input,
@@ -426,7 +426,7 @@ export function transform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
  */
 export class VersionedTransform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>
   extends YieldableFx<C, E3, R3, D, E0 | E4, R0 | R4>
-  implements Versioned<never, never, C, E3, R3, D, E0 | E4, R0 | R4>
+  implements Versioned<R0, E0, C, E3, R3, D, E0 | E4, R0 | R4>
 {
   public _version = -1;
   public _currentValue: Option.Option<Exit.Exit<D, E0 | E4>> = Option.none();
@@ -441,6 +441,7 @@ export class VersionedTransform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4
   >();
 
   readonly input: Versioned<R0, E0, A, E, R, B, E2, R2>;
+  readonly version: Effect.Effect<number, E0, R0>;
   readonly _transformFx: (fx: Fx.Fx<A, E, R>) => Fx.Fx<C, E3, R3>;
   readonly _transformEffect: (effect: Effect.Effect<B, E2, R2>) => Effect.Effect<D, E4, R4>;
 
@@ -452,14 +453,11 @@ export class VersionedTransform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4
     super();
 
     this.input = input;
+    this.version = input.version;
     this._transformFx = _transformFx;
     this._transformEffect = _transformEffect;
     this._fx = _transformFx(this.input);
   }
-
-  readonly version: Effect.Effect<number> = Effect.contextWith((context) =>
-    Effect.sync(() => this.contexts.get(context)?.version ?? -1),
-  );
 
   run<R5>(sink: Sink.Sink<C, E3, R5>): Effect.Effect<unknown, never, R3 | R5> {
     return this._fx.run(sink);
@@ -475,7 +473,7 @@ export class VersionedTransform<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4
       }
       const current = state;
       return (current.effect ??= new MulticastEffect(
-        Effect.flatMap(this.input.version, (version) => {
+        Effect.flatMap(this.version, (version) => {
           if (version === current.version && Option.isSome(current.currentValue)) {
             return current.currentValue.value;
           }
@@ -541,7 +539,7 @@ export const map: {
     onEffect: (b: B) => D;
   }): <R0, E0, R2, E2>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
-  ) => Versioned<never, never, C, E, R, D, E0 | E2, R0 | R2>;
+  ) => Versioned<R0, E0, C, E, R, D, E0 | E2, R0 | R2>;
 
   <R0, E0, A, E, R, B, E2, R2, C, D>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
@@ -549,7 +547,7 @@ export const map: {
       onFx: (a: A) => C;
       onEffect: (b: B) => D;
     },
-  ): Versioned<never, never, C, E, R, D, E0 | E2, R0 | R2>;
+  ): Versioned<R0, E0, C, E, R, D, E0 | E2, R0 | R2>;
 } = dual(
   2,
   function map<R0, E0, A, E, R, B, E2, R2, C, D>(
@@ -558,7 +556,7 @@ export const map: {
       onFx: (a: A) => C;
       onEffect: (b: B) => D;
     },
-  ): Versioned<never, never, C, E, R, D, E0 | E2, R0 | R2> {
+  ): Versioned<R0, E0, C, E, R, D, E0 | E2, R0 | R2> {
     return transform(versioned, (fx) => fxMap(fx, options.onFx), Effect.map(options.onEffect));
   },
 );
@@ -585,7 +583,7 @@ export const mapEffect: {
     onEffect: (b: B) => Effect.Effect<D, E4, R4>;
   }): <R0, E0, R, E, R2, E2>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
-  ) => Versioned<never, never, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4>;
+  ) => Versioned<R0, E0, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4>;
 
   <R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
@@ -593,7 +591,7 @@ export const mapEffect: {
       onFx: (a: A) => Effect.Effect<C, E3, R3>;
       onEffect: (b: B) => Effect.Effect<D, E4, R4>;
     },
-  ): Versioned<never, never, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4>;
+  ): Versioned<R0, E0, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4>;
 } = dual(
   2,
   function mapEffect<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
@@ -602,7 +600,7 @@ export const mapEffect: {
       onFx: (a: A) => Effect.Effect<C, E3, R3>;
       onEffect: (b: B) => Effect.Effect<D, E4, R4>;
     },
-  ): Versioned<never, never, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4> {
+  ): Versioned<R0, E0, C, E | E3, R | R3, D, E0 | E2 | E4, R0 | R2 | R4> {
     return transform(
       versioned,
       (fx) => fxMapEffect(fx, options.onFx),
@@ -633,7 +631,7 @@ export const filterMap: {
     onEffect: (b: B) => Option.Option<D>;
   }): <R0, E0, R2, E2>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
-  ) => Versioned<never, never, C, E, R, Option.Option<D>, E0 | E2, R0 | R2>;
+  ) => Versioned<R0, E0, C, E, R, Option.Option<D>, E0 | E2, R0 | R2>;
 
   <R0, E0, A, E, R, B, E2, R2, C, D>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
@@ -641,7 +639,7 @@ export const filterMap: {
       onFx: (a: A) => Option.Option<C>;
       onEffect: (b: B) => Option.Option<D>;
     },
-  ): Versioned<never, never, C, E, R, Option.Option<D>, E0 | E2, R0 | R2>;
+  ): Versioned<R0, E0, C, E, R, Option.Option<D>, E0 | E2, R0 | R2>;
 } = dual(
   2,
   function filterMap<R0, E0, A, E, R, B, E2, R2, C, D>(
@@ -650,7 +648,7 @@ export const filterMap: {
       onFx: (a: A) => Option.Option<C>;
       onEffect: (b: B) => Option.Option<D>;
     },
-  ): Versioned<never, never, C, E, R, Option.Option<D>, E0 | E2, R0 | R2> {
+  ): Versioned<R0, E0, C, E, R, Option.Option<D>, E0 | E2, R0 | R2> {
     return transform(
       versioned,
       (fx) => fxFilterMap(fx, options.onFx),
@@ -681,7 +679,7 @@ export const filterMapEffect: {
     onEffect: (b: B) => Effect.Effect<Option.Option<D>, E4, R4>;
   }): <R0, E0, R, E, R2, E2>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
-  ) => Versioned<never, never, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4>;
+  ) => Versioned<R0, E0, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4>;
 
   <R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
     versioned: Versioned<R0, E0, A, E, R, B, E2, R2>,
@@ -689,7 +687,7 @@ export const filterMapEffect: {
       onFx: (a: A) => Effect.Effect<Option.Option<C>, E3, R3>;
       onEffect: (b: B) => Effect.Effect<Option.Option<D>, E4, R4>;
     },
-  ): Versioned<never, never, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4>;
+  ): Versioned<R0, E0, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4>;
 } = dual(
   2,
   function filterMapEffect<R0, E0, A, E, R, B, E2, R2, C, E3, R3, D, E4, R4>(
@@ -698,7 +696,7 @@ export const filterMapEffect: {
       onFx: (a: A) => Effect.Effect<Option.Option<C>, E3, R3>;
       onEffect: (b: B) => Effect.Effect<Option.Option<D>, E4, R4>;
     },
-  ): Versioned<never, never, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4> {
+  ): Versioned<R0, E0, C, E | E3, R | R3, Option.Option<D>, E0 | E2 | E4, R0 | R2 | R4> {
     return transform(
       versioned,
       (fx) => fxFilterMapEffect(fx, options.onFx),

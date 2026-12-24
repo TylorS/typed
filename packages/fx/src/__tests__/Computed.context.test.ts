@@ -96,6 +96,18 @@ it("reuses sampled projections when returning to the same Context", () =>
     expect(projected).toBe(3);
   }).pipe(Effect.scoped, Effect.runPromise));
 
+it("refreshes a repeatedly sampled chain when its source changes", () =>
+  Effect.gen(function* () {
+    const source = yield* RefSubject.make(0);
+    const plusOne = RefSubject.map(source, (n) => n + 1);
+    const chained = RefSubject.map(plusOne, (n) => 10 * n);
+
+    expect(yield* chained).toBe(10);
+    expect(yield* chained).toBe(10);
+    yield* RefSubject.set(source, 1);
+    expect(yield* chained).toBe(20);
+  }).pipe(Effect.scoped, Effect.runPromise));
+
 it("isolates cached current reads across contexts with equal source versions", () =>
   Effect.gen(function* () {
     const derived = RefSubject.map(Value, (value) => value.toUpperCase());

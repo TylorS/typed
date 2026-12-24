@@ -34,6 +34,13 @@ type _UnifyEffectValue = Assert<Equal<Effect.Success<Unified>, SampleA>>;
 type _UnifyEffectError = Assert<Equal<Effect.Error<Unified>, SampleE>>;
 type _UnifyEffectServices = Assert<Equal<Effect.Services<Unified>, SampleR>>;
 
+const mapped = Versioned.map(value, { onFx: (a) => a, onEffect: (b) => b });
+
+type _MappedVersionContext = Assert<
+  Equal<Versioned.Versioned.VersionContext<typeof mapped>, VersionR>
+>;
+type _MappedVersionError = Assert<Equal<Versioned.Versioned.VersionError<typeof mapped>, VersionE>>;
+
 type VersionR1 = { readonly VersionR1: unique symbol };
 type VersionE1 = { readonly VersionE1: unique symbol };
 type FxA1 = { readonly FxA1: unique symbol };
