@@ -8,55 +8,23 @@ A chart inside a resizable panel needs its container's size, not just the window
 
 Prefer CSS container queries for styling alone. Reach for `ResizeObserver` when a canvas or chart renderer needs numeric dimensions.
 
-## Turn measurements into values
-
-Keep the browser API at one small boundary. In `sizes.ts`, subscribing starts observation; stopping the subscription disconnects it.
-
-```ts file="sizes.ts"
-import { Effect } from "effect";
-import * as Fx from "@typed/fx/Fx";
-
-export interface Size {
-  readonly width: number;
-  readonly height: number;
-}
-
-export const sizes = (element: Element) => Fx.callback<Size>((emit) => {
-  const observer = new ResizeObserver((entries) => {
-    const entry = entries.find((entry) => entry.target === element);
-    if (entry === undefined) return;
-
-    // Report the content box in CSS pixels, without changing its size.
-    emit.succeed({
-      width: entry.contentRect.width,
-      height: entry.contentRect.height,
-    });
-  });
-  observer.observe(element);
-
-  // Fx runs this cleanup when the ref's subscription ends.
-  return Effect.sync(() => observer.disconnect());
-});
-```
-
-A newly attached or hidden element can measure zero. Wait for usable dimensions before allocating a chart's drawing buffers; the first observation is not necessarily its final size.
-
 ## Attach the stream to the template's host
 
-In `ChartHost.ts`, `ref` connects the observer to the `<div>` that Typed renders. The component owns the measurement state; the ref owns observation of that element.
+Use `ResizeObserver.observe(element)` from `@typed/ui` to receive native entries. The component owns the measurement state and the template ref owns the subscription.
 
 ```ts file="ChartHost.ts"
 import { Fx, RefSubject } from "@typed/fx";
 import { html, component } from "@typed/template";
-import { sizes, type Size } from "./sizes.js";
+import * as ResizeObserver from "@typed/ui/ResizeObserver";
 
 export const MeasuredChartHost = component(function* () {
-  const size = yield* RefSubject.make<Size | null>(null);
+  const size = yield* RefSubject.make<DOMRectReadOnly | null>(null);
 
-  const measure = (element: HTMLDivElement) => sizes(element).pipe(
-    // A ref drains its returned Fx for the element's rendering lifetime.
-    Fx.tap((value) => RefSubject.set(size, value)),
-  );
+  const measure = (element: HTMLDivElement) =>
+    ResizeObserver.observe(element).pipe(
+      Fx.map((entry) => entry.contentRect),
+      Fx.tap((rect) => RefSubject.set(size, rect)),
+    );
 
   const caption = RefSubject.map(size, (value) => value === null
     ? "Waiting for the chart's dimensions…"
@@ -74,13 +42,34 @@ export const MeasuredChartHost = component(function* () {
 });
 ```
 
-Each rendered instance gets its own host and observer. Measurements update the caption without replacing the host. Removing the template closes the ref subscription and disconnects the observer. See [Reference the native element](/explore/template-references-and-element-access) for ref lifetime and replacement behavior.
+A newly attached or hidden element can measure zero. Wait for usable dimensions before allocating a chart's drawing buffers.
+
+## Share one observer across the application
+
+Provide `ResizeObserver.layer` once at the browser entry point. All chart hosts in this render tree share one native observer.
+
+```ts file="main.ts"
+import { Effect, Layer } from "effect";
+import { Fx } from "@typed/fx";
+import { DomRenderTemplate, render } from "@typed/template";
+import * as ResizeObserver from "@typed/ui/ResizeObserver";
+import { MeasuredChartHost } from "./ChartHost.js";
+
+await render(MeasuredChartHost, document.body).pipe(
+  Fx.drainLayer,
+  Layer.provide([DomRenderTemplate.using(document), ResizeObserver.layer]),
+  Layer.launch,
+  Effect.runPromise,
+);
+```
+
+Measurements update the caption without replacing the host. Removing the last subscription for an element stops observation of that element. Closing the application scope disconnects the observer. See [Reference the native element](/explore/template-references-and-element-access) for ref lifetime and replacement behavior.
 
 Server rendering produces the same host and waiting caption without invoking the DOM ref. Observation begins during browser rendering or hydration. A ref provides the element while the renderer prepares it; it does not promise that layout has finished. Let the observer deliver measurements once the browser has them.
 
 ## Resize a chart without rebuilding it
 
-For a real chart, acquire its instance once from the same element ref with `Effect.acquireRelease`, then consume `sizes(element)` to call its resize API. The release action destroys the chart when the ref's scope closes. Creating a chart for every measurement would discard its zoom state and accumulate renderer resources.
+For a real chart, acquire its instance once from the same element ref with `Effect.acquireRelease`, then consume `ResizeObserver.observe(element)` to call its resize API. The release action destroys the chart when the ref's scope closes. Creating a chart for every measurement would discard its zoom state and accumulate renderer resources.
 
 The example deliberately keeps a fixed host height and displays measurements outside it. If a resize callback changes the observed box, directly or through surrounding layout, it can trigger an observation loop. Deferring the write to another frame does not fix an unstable sizing equation.
 
@@ -90,4 +79,4 @@ The stream reports CSS pixels. A high-density canvas may need different backing-
 
 In a browser test, resize the parent panel and await the expected measurement. Keep the original host reference and assert that it is still the same node afterward. Change a sidebar's width without resizing the window to catch implementations observing the wrong thing.
 
-Render two instances to check that their measurements stay independent. Hide and reveal one panel, then remove it and verify that its observer disconnects while the other instance continues receiving updates.
+Render two instances to check that their measurements stay independent. Hide and reveal one panel, then remove it and verify that observation stops for that host while the other instance continues receiving updates.
