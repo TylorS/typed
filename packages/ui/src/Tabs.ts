@@ -464,7 +464,7 @@ function tabInternalProps<const Options extends TabOptions>(options: Options) {
                 ? { ...state, activeId: options.id, selectedId: options.id }
                 : { ...state, activeId: options.id },
             ),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 

@@ -449,7 +449,7 @@ function itemInternalProps<const Options extends ItemOptions>(options: Options) 
       tabindex: RefSubject.map(options.state, (state) => (state.activeId === options.id ? 0 : -1)),
       onfocus: activate(options.state, options.id),
       onclick: options.disabled === true ? Effect.void : activate(options.state, options.id),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemInternalProps<Options extends ItemOptions> = ReturnType<

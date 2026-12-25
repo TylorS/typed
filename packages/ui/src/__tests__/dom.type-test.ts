@@ -48,6 +48,13 @@ type _ComposedRefServices = Assert<
 >;
 
 declare const hydrationRef: RefSubject.HydrationRef<FirstError, FirstService>;
+const singleRef = Dom.composeRefs(firstRef);
+type _SingleRefErrors = Assert<Equal<Renderable.Error<typeof singleRef>, FirstError>>;
+type _SingleRefServices = Assert<Equal<Renderable.Services<typeof singleRef>, FirstService>>;
+const singleOwner = Dom.composeRefs(undefined, hydrationRef);
+type _SingleOwnerErrors = Assert<Equal<Renderable.Error<typeof singleOwner>, FirstError>>;
+type _SingleOwnerServices = Assert<Equal<Renderable.Services<typeof singleOwner>, FirstService>>;
+
 const composedHydrationRef = Dom.composeRefs(hydrationRef, secondRef);
 type _HydrationProtocol = Assert<
   NonNullable<typeof composedHydrationRef> extends RefSubject.HydrationRef<FirstError, FirstService>

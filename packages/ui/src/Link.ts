@@ -91,8 +91,8 @@ function makeLinkClickHandler(
 }
 
 type LinkClickHandler = ReturnType<typeof makeLinkClickHandler>;
-type LinkInternalProps<Options extends LinkOptions> = {
-  readonly href: Options["href"];
+type LinkInternalProps<Options> = {
+  readonly href: Dom.Property<Options, "href">;
   readonly onclick: LinkClickHandler;
 };
 
@@ -154,12 +154,16 @@ export function Link<const Options extends object>(
 ): Fx.Fx<RenderEvent, LinkError<Options>, LinkServices<Options>>;
 export function Link<const Options extends object, const Host extends HostResult>(
   options: Options,
-  host: Dom.HostOverride<Dom.HostProps<HTMLAnchorElement>, Renderable.Any, Host>,
+  host: Dom.HostOverride<
+    Dom.RenderHostProps<Options, LinkInternalProps<Options>>,
+    Dom.Property<Options, "content">,
+    Host
+  >,
   ..._: Options extends LinkOptions ? [] : ["Link options must satisfy LinkOptions"]
 ): Fx.Fx<
   RenderEvent,
-  LinkError<Options> | Fx.Error<Host>,
-  LinkServices<Options> | Fx.Services<Host>
+  LinkError<Options> | Renderable.Error<Host>,
+  LinkServices<Options> | Renderable.Services<Host>
 >;
 // Keep the implementation erased: constraining it to LinkOptions widens the
 // Renderable `any` slots and loses the exact error/service inference above.

@@ -759,7 +759,10 @@ function makeSchemaBoundInput<Fields extends FormFields, Value>(
   return function <
     const Options extends SchemaBoundInputOptions<Fields, Value>,
     const Host extends HostResult = never,
-  >(options: Options, host?: Dom.HostOverride<Dom.HostProps<HTMLInputElement>, "", Host>) {
+  >(
+    options: Options,
+    host?: Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value>>, "", Host>,
+  ) {
     return withCurrentForm<Values>()((state) => {
       type RenderOptions = Omit<Options, "name"> & InputOptions<Values, Value>;
       const inputOptions = { ...options, state } as unknown as RenderOptions;
@@ -1844,6 +1847,7 @@ function errorProps<Values extends object>(options: ErrorOptions<Values>) {
       role: "alert",
     }) as const;
 }
+type ErrorContent = RefSubject.Computed<string, Schema.SchemaError>;
 type ErrorProps<Values extends object> = ReturnType<ReturnType<typeof errorProps<Values>>>;
 /**
  * Renders the named field message with a generated ID and alert role.
@@ -1861,13 +1865,13 @@ export function Error<
   const Host extends HostResult = never,
 >(
   options: Options & Pick<ErrorOptions<Values>, "state" | "name">,
-  host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, Renderable.Any, Host>,
+  host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, ErrorContent, Host>,
 ) {
   const content = RefSubject.map(options.state, (state) => state.errors[options.name] ?? "");
   return Dom.renderHost<HTMLDivElement>()<
     Options,
     ErrorProps<Values>,
-    Renderable.Any,
+    typeof content,
     HostResult,
     Host
   >(
@@ -2096,7 +2100,7 @@ export function Push<
   const Options extends PushOptions<Values, Name>,
   const Host extends HostResult = never,
 >(
-  options: Options,
+  options: Options & Pick<PushOptions<Values, Name>, "state" | "name" | "value">,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, PushProps<Values, Name>>,
     Options["content"],
@@ -2173,7 +2177,7 @@ export function Remove<
   const Options extends RemoveOptions<Values, Name>,
   const Host extends HostResult = never,
 >(
-  options: Options,
+  options: Options & Pick<RemoveOptions<Values, Name>, "state" | "name">,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, RemoveProps<Values, Name>>,
     Options["content"],
@@ -2367,12 +2371,7 @@ export interface FormOptions<
    */
   readonly onValidSubmit?: ValidSubmitHandler<Values, E, R>;
 }
-function formProps<
-  const Values extends object,
-  E,
-  R,
-  const Options extends FormOptions<Values, E, R>,
->(options: Options) {
+function formProps<Values extends object, E, R>(options: FormOptions<Values, E, R>) {
   const setSubmitting = Effect.fn((submitting: boolean) =>
     RefSubject.update(options.state, (current) => ({ ...current, submitting })),
   );
@@ -2401,8 +2400,8 @@ function formProps<
       ),
     }) as const;
 }
-type FormProps<Values extends object, E, R, Options extends FormOptions<Values, E, R>> = ReturnType<
-  ReturnType<typeof formProps<Values, E, R, Options>>
+type FormProps<Values extends object, E, R> = ReturnType<
+  ReturnType<typeof formProps<Values, E, R>>
 >;
 /**
  * Renders a native form and provides its state to bound descendants.
@@ -2434,28 +2433,28 @@ type FormProps<Values extends object, E, R, Options extends FormOptions<Values, 
  */
 export function Form<
   const Values extends object,
-  E,
-  R,
-  const Options extends FormOptions<Values, E, R>,
+  E = never,
+  R = never,
+  const Options extends FormOptions<Values, E, R> = FormOptions<Values, E, R>,
   const Host extends HostResult = never,
 >(
-  options: Options & Pick<FormOptions<Values, E, R>, "state" | "content">,
+  options: Options & Pick<FormOptions<Values, E, R>, "state" | "content" | "onValidSubmit">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, FormProps<Values, E, R, Options>>,
+    Dom.RenderHostProps<Options, FormProps<Values, E, R>>,
     Options["content"],
     Host
   >,
 ): SchemaBoundRootResult<Options, Host> {
   const rendered = Dom.renderHost<HTMLFormElement>()<
     Options,
-    FormProps<Values, E, R, Options>,
+    FormProps<Values, E, R>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    formProps(options),
+    formProps<Values, E, R>(options),
     options.content,
     (props, content) => html`<form ...${props}>${content}</form>`,
   ) as SchemaBoundComponentResult<Options, Host>;
@@ -2543,7 +2542,11 @@ export interface SchemaBoundInput<Fields extends FormFields, Value> {
    */
   <const Options extends object, const Host extends HostResult = never>(
     options: SchemaBoundInputOptions<Fields, Value> & Options,
-    host?: Dom.HostOverride<Dom.HostProps<HTMLInputElement>, "", Host>,
+    host?: Dom.HostOverride<
+      Dom.RenderHostProps<Options, InputProps<Schema.Struct.Type<Fields>, Value>>,
+      "",
+      Host
+    >,
   ): SchemaBoundComponentResult<Omit<Options, "name">, Host>;
 }
 
@@ -2563,7 +2566,11 @@ export interface SchemaBoundMaskedInput<Fields extends FormFields> {
    */
   <const Options extends object, const Host extends HostResult = never>(
     options: SchemaBoundMaskedInputOptions<Fields> & Options,
-    host?: Dom.HostOverride<Dom.HostProps<HTMLInputElement>, "", Host>,
+    host?: Dom.HostOverride<
+      Dom.RenderHostProps<Options, InputProps<Schema.Struct.Type<Fields>, unknown>>,
+      "",
+      Host
+    >,
   ): SchemaBoundComponentResult<Options, Host>;
 }
 
@@ -2605,7 +2612,7 @@ export interface SchemaBoundSelect<Values extends object> {
     options: SchemaBoundSelectOptions<Values> & Options,
     host?: Dom.HostOverride<
       Dom.RenderHostProps<Options, SelectProps<Values>>,
-      (SchemaBoundSelectOptions<Values> & Options)["content"],
+      Dom.Property<Options, "content">,
       Host
     >,
   ): SchemaBoundComponentResult<Options, Host>;
@@ -2627,7 +2634,7 @@ export interface SchemaBoundError<Values extends object> {
    */
   <const Options extends object, const Host extends HostResult = never>(
     options: SchemaBoundErrorOptions<Values> & Options,
-    host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, Renderable.Any, Host>,
+    host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, ErrorContent, Host>,
   ): SchemaBoundComponentResult<Options, Host>;
 }
 
@@ -2649,7 +2656,7 @@ export interface SchemaBoundReset {
     options: SchemaBoundResetOptions & Options,
     host?: Dom.HostOverride<
       Dom.RenderHostProps<Options, ResetProps<object>>,
-      (SchemaBoundResetOptions & Options)["content"],
+      Dom.Property<Options, "content">,
       Host
     >,
   ): SchemaBoundComponentResult<Options, Host>;
@@ -2677,7 +2684,7 @@ export interface SchemaBoundPush<Values extends object> {
     options: SchemaBoundPushOptions<Values, Name> & Options,
     host?: Dom.HostOverride<
       Dom.RenderHostProps<Options, PushProps<Values, Name>>,
-      (SchemaBoundPushOptions<Values, Name> & Options)["content"],
+      Dom.Property<Options, "content">,
       Host
     >,
   ): SchemaBoundComponentResult<Options, Host>;
@@ -2705,7 +2712,7 @@ export interface SchemaBoundRemove<Values extends object> {
     options: SchemaBoundRemoveOptions<Values, Name> & Options,
     host?: Dom.HostOverride<
       Dom.RenderHostProps<Options, RemoveProps<Values, Name>>,
-      (SchemaBoundRemoveOptions<Values, Name> & Options)["content"],
+      Dom.Property<Options, "content">,
       Host
     >,
   ): SchemaBoundComponentResult<Options, Host>;
@@ -2726,13 +2733,17 @@ export interface SchemaBoundRoot<Values extends object> {
    * @category Schema-bound components
    */
   <
-    E,
-    R,
-    const Options extends BoundFormOptions<Values, E, R>,
+    E = never,
+    R = never,
+    const Options extends BoundFormOptions<Values, E, R> = BoundFormOptions<Values, E, R>,
     const Host extends HostResult = never,
   >(
-    options: Options,
-    host?: Dom.HostOverride<Dom.HostProps<HTMLFormElement>, Options["content"], Host>,
+    options: Options & Pick<BoundFormOptions<Values, E, R>, "onValidSubmit">,
+    host?: Dom.HostOverride<
+      Dom.RenderHostProps<Options, FormProps<Values, E, R>>,
+      Options["content"],
+      Host
+    >,
   ): SchemaBoundRootResult<Options, Host>;
 }
 
@@ -2956,13 +2967,17 @@ export function make<const Fields extends FormFields>(
     makeState(codec, { ...options, values } as InitialStateFor<Fields>);
 
   const Root = <
-    E,
-    R,
-    const Options extends BoundFormOptions<Values, E, R>,
+    E = never,
+    R = never,
+    const Options extends BoundFormOptions<Values, E, R> = BoundFormOptions<Values, E, R>,
     const Host extends HostResult = never,
   >(
-    options: Options & Pick<BoundFormOptions<Values, E, R>, "form" | "content">,
-    host?: Dom.HostOverride<Dom.HostProps<HTMLFormElement>, Options["content"], Host>,
+    options: Options & Pick<BoundFormOptions<Values, E, R>, "onValidSubmit">,
+    host?: Dom.HostOverride<
+      Dom.RenderHostProps<Options, FormProps<Values, E, R>>,
+      Options["content"],
+      Host
+    >,
   ) => {
     const { form, ...rootOptions } = options;
     return Form(
@@ -3010,7 +3025,7 @@ export function make<const Fields extends FormFields>(
     const Host extends HostResult = never,
   >(
     options: Options,
-    host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, Renderable.Any, Host>,
+    host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, ErrorContent, Host>,
   ) =>
     withCurrentForm<Values>()((state) => {
       const inputOptions = { ...options, state } as Options & {

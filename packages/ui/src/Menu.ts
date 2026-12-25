@@ -698,7 +698,7 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
           textValue: options.textValue ?? options.id,
           disabled: options.disabled,
         });
-  return () =>
+  return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       id: options.id,
       role: options.role ?? "menuitem",
@@ -706,12 +706,12 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
       "aria-checked":
         options.role === "menuitem" || options.role === undefined
           ? undefined
-          : (options.checked ?? false),
+          : property("checked", false),
       tabindex: Composite.tabIndex(options.state, options.id),
       onclick: activate,
       onfocus: focus,
       onmouseenter: focus,
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemProps<Options extends ItemOptions> = ReturnType<ReturnType<typeof itemProps<Options>>>;
@@ -848,10 +848,7 @@ function submenuTriggerProps<
           : Effect.andThen(activateEffect, setOpen(options.submenu, true)),
       ref: Dom.composeRefs(
         register,
-        Dom.composeRefs(
-          options.ref,
-          submenuOwnerRef(options.submenu, options.state, options.collection, options.id),
-        ),
+        submenuOwnerRef(options.submenu, options.state, options.collection, options.id),
       ),
     }) as const;
 }

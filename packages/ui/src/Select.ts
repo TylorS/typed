@@ -623,7 +623,7 @@ function optionProps<const Options extends OptionOptions>(options: Options) {
         options.disabled === true
           ? Effect.void
           : RefSubject.update(options.state, (state) => ({ ...state, activeId: options.id })),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type OptionProps<Options extends OptionOptions> = ReturnType<

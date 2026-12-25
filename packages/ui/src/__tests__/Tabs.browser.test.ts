@@ -5,6 +5,31 @@ import { assert, describe, it } from "vitest";
 import * as Tabs from "../Tabs.js";
 
 describe("typed/ui/Tabs in browsers", () => {
+  it("calls the caller's ref once when registering a tab", async () => {
+    document.body.replaceChildren();
+    await Effect.gen(function* () {
+      const state = yield* Tabs.makeState({ selectedId: "one" });
+      const collection = yield* Tabs.makeCollection();
+      const mounted: HTMLButtonElement[] = [];
+      const tab = Tabs.Tab({
+        state,
+        collection,
+        id: "one",
+        panelId: "one-panel",
+        content: "One",
+        ref: (element: HTMLButtonElement) => {
+          mounted.push(element);
+        },
+      });
+      yield* render(Tabs.List({ state, collection, content: tab }), document.body).pipe(
+        Fx.take(1),
+        Fx.collectAll,
+      );
+      assert.strictEqual(mounted.length, 1);
+      assert.strictEqual(mounted[0], document.querySelector("#one"));
+    }).pipe(Effect.provide(DomRenderTemplate.using(document)), Effect.scoped, Effect.runPromise);
+  });
+
   it("automatically selects the next enabled tab and transfers focus", async () => {
     document.body.replaceChildren();
     await Effect.gen(function* () {

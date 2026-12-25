@@ -405,7 +405,7 @@ function optionProps<const Options extends OptionOptions>(options: Options) {
         options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
       onfocus:
         options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type OptionProps<Options extends OptionOptions> = ReturnType<

@@ -11,8 +11,10 @@ type RefResult<Ref> =
   NonNullable<Ref> extends (...args: Array<never>) => infer Result ? Result : never;
 type RefError<Ref> = Renderable.Error<NonNullable<Ref> | RefResult<Ref>>;
 type RefServices<Ref> = Renderable.Services<NonNullable<Ref> | RefResult<Ref>>;
-type HydrationProtocol<Ref> =
-  NonNullable<Ref> extends RefSubject.HydrationRef<infer E, infer R>
+// An absent ref would otherwise infer HydrationRef<unknown, unknown> from never.
+type HydrationProtocol<Ref> = [Ref] extends [null | undefined]
+  ? unknown
+  : NonNullable<Ref> extends RefSubject.HydrationRef<infer E, infer R>
     ? RefSubject.HydrationRef<E, R>
     : unknown;
 

@@ -402,7 +402,7 @@ function itemInternalProps<const Options extends ItemOptions>(options: Options) 
         options.disabled === true
           ? Effect.void
           : setValue(options.state, options.value, options.id),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemInternalProps<Options extends ItemOptions> = ReturnType<

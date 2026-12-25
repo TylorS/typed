@@ -310,7 +310,7 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
       "aria-disabled": options.disabled ?? false,
       tabindex: Composite.tabIndex(options.state, options.id),
       onfocus: activate,
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemProps<Options extends ItemOptions> = ReturnType<ReturnType<typeof itemProps<Options>>>;

@@ -334,7 +334,7 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
       tabindex: Composite.tabIndex(options.state, options.id),
       onfocus: focus,
       onclick: activate,
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemProps<Options extends ItemOptions> = ReturnType<ReturnType<typeof itemProps<Options>>>;

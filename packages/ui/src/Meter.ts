@@ -172,14 +172,14 @@ export function Meter<const Options extends MeterOptions, const Host extends Hos
   options: Options,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, MeterInternalProps<Options>>,
-    Options["content"],
+    Dom.NonNullish<Dom.Property<Options, "content">> | "",
     Host
   >,
 ) {
   return Dom.renderHost<HTMLMeterElement>()<
     Options,
     MeterInternalProps<Options>,
-    Options["content"],
+    Dom.NonNullish<Dom.Property<Options, "content">> | "",
     HostResult,
     Host
   >(options, host, internalProps(options), options.content ?? "", (props, content) => {

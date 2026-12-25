@@ -550,7 +550,7 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
       tabindex: Composite.tabIndex(options.state, options.id),
       onclick:
         options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
-      ref: Dom.composeRefs(register, options.ref),
+      ref: register,
     }) as const;
 }
 type ItemProps<Options extends ItemOptions> = ReturnType<ReturnType<typeof itemProps<Options>>>;
