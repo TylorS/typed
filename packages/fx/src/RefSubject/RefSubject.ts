@@ -20,6 +20,7 @@ import { pipeArguments } from "effect/Pipeable";
 import * as Scope from "effect/Scope";
 import * as Context from "effect/Context";
 import * as Stream from "effect/Stream";
+import type { Covariant } from "effect/Types";
 import { compact as fxCompact } from "../Fx/combinators/compact.js";
 import { continueWith } from "../Fx/combinators/continueWith.js";
 import { filterMapEffect as fxFilterMapEffect } from "../Fx/combinators/filterMapEffect.js";
@@ -667,6 +668,8 @@ export type Any<A = any> = RefSubject.Any<A>;
  */
 export type Value<T extends Any> = Parameters<T["onSuccess"]>[0];
 
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
 /**
  * Type utilities and service contracts for RefSubject values.
  *
@@ -708,12 +711,21 @@ export declare namespace RefSubject {
     // Keep the Effect contract for structural inference. For yield*, TypeScript uses the
     // last signature, which reads both channels from the concrete ref.
     [Symbol.iterator](): Effect.EffectIterator<Effect.Effect<A, any, any>>;
-    [Symbol.iterator](): Iterator<A, this>;
+    [Symbol.iterator](): Effect.EffectIterator<
+      Effect.Effect<A, Channel<this, "_E">, Channel<this, "_R">>
+    >;
   }
 
-  // Defer the channel lookup until the iterator's receiver is known.
-  interface Iterator<A, Self>
-    extends Effect.EffectIterator<Effect.Effect<A, Effect.Error<Self>, Effect.Services<Self>>> {}
+  // Matching Any against Effect would check this iterator recursively (TS5115).
+  // Short-circuit unconstrained channels and keep Effect's types for generic callers.
+  type Channel<Self extends Any, K extends "_E" | "_R"> =
+    Self[Effect.TypeId][K] extends Covariant<infer T>
+      ? IsAny<T> extends true
+        ? T
+        : K extends "_E"
+          ? Effect.Error<Self>
+          : Effect.Services<Self>
+      : never;
 
   /**
    * Defines the service state contract.

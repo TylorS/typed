@@ -2,7 +2,7 @@ import type { Effect, Option, Scope } from "effect";
 import type { Fx, RefSubject } from "@typed/fx";
 import { html, type Renderable, type RenderTemplate } from "@typed/template";
 import { expectTypeOf } from "vitest";
-import { Pointer, WindowSplitter } from "../index.js";
+import { Pointer, WindowSplitter } from "@typed/ui";
 
 declare const start: Effect.Effect<{ origin: number }, "start", "read" | Scope.Scope>;
 declare const move: Effect.Effect<void, "move", "write">;
@@ -33,6 +33,11 @@ expectTypeOf<Renderable.Error<Drag["props"]>>().toEqualTypeOf<
 expectTypeOf<Renderable.Services<Drag["props"]>>().toEqualTypeOf<
   Scope.Scope | "read" | "write" | "save" | "reset"
 >();
+
+declare const plain: RefSubject.RefSubject<WindowSplitter.State>;
+const basic = WindowSplitter.WindowSplitter({ state: plain, primaryPaneId: "pane" });
+expectTypeOf<Fx.Fx.Error<typeof basic>>().toEqualTypeOf<never>();
+expectTypeOf<Fx.Fx.Services<typeof basic>>().toEqualTypeOf<Scope.Scope | RenderTemplate>();
 
 declare const state: RefSubject.RefSubject<WindowSplitter.State, "size", "layout">;
 const splitter = WindowSplitter.WindowSplitter(

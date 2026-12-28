@@ -22,13 +22,16 @@ declare const mappedResultError: MappedResultError;
 declare const computedOption: RefSubject.Computed<Option.Option<Value>, OperationalError, Service>;
 declare const filteredOption: RefSubject.Filtered<Option.Option<Value>, OperationalError, Service>;
 declare const refResult: RefResult.RefResult<Value, ResultError, OperationalError, Service>;
+declare const a: RefSubject.RefSubject<string>;
 
 const array = RefArray.make([1, 2, 3]);
+const struct = RefSubject.struct({ a });
 const emptyStruct = RefSubject.struct({});
 const emptyTuple = RefSubject.tuple([]);
 
 type _ArrayError = Assert<Equal<Effect.Error<typeof array>, never>>;
 type _ArrayServices = Assert<Equal<Effect.Services<typeof array>, Scope.Scope>>;
+type _Struct = Assert<Equal<typeof struct, RefSubject.RefSubject<{ readonly a: string }>>>;
 type _EmptyStruct = Assert<Equal<typeof emptyStruct, RefSubject.RefSubject<{}, never, never>>>;
 type _EmptyTuple = Assert<
   Equal<typeof emptyTuple, RefSubject.RefSubject<readonly [], never, never>>

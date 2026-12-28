@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { expectTypeOf } from "vitest";
-import { RefSubject } from "../index.js";
+import { RefSubject } from "@typed/fx";
 
 type Layout = { readonly selection: string };
 class CurrentLayout extends RefSubject.Service<CurrentLayout, Layout, "source">()("type/Layout") {}
@@ -21,9 +21,10 @@ expectTypeOf<View>().toExtend<RefSubject.Any<number>>();
 expectTypeOf<View>().not.toExtend<RefSubject.Any<Layout>>();
 
 function read<T extends RefSubject.Any<number>>(state: T) {
-  return Effect.gen(function* () {
+  const current = Effect.gen(function* () {
     return yield* state;
   });
+  return current satisfies Effect.Effect<number, Effect.Error<T>, Effect.Services<T>>;
 }
 
 declare const plain: RefSubject.RefSubject<number>;
