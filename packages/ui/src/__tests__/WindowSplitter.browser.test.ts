@@ -212,3 +212,98 @@ describe("typed/ui/WindowSplitter in browsers", () => {
     }).pipe(Effect.provide(DomRenderTemplate.using(document)), Effect.scoped, Effect.runPromise);
   });
 });
+
+it("commits a keyboard preview once on blur and keeps collapse history across Enter presses", () =>
+  Effect.gen(function* () {
+    document.body.replaceChildren();
+    const state = yield* WindowSplitter.makeState({ value: 40 });
+    const calls: string[] = [];
+    yield* render(
+      html`<section>${WindowSplitter.WindowSplitter({
+        state,
+        primaryPaneId: "pane",
+        tabIndex: -1,
+        onValueChange: (value) => Effect.sync(() => calls.push("preview " + value)),
+        onCommit: (value) => Effect.sync(() => calls.push("commit " + value)),
+        onCancel: (value) => Effect.sync(() => calls.push("cancel " + value)),
+      })}</section>`,
+      document.body,
+    ).pipe(Fx.take(1), Fx.drain);
+    const splitter = document.querySelector<HTMLElement>('[role="separator"]')!;
+    assert.strictEqual(splitter.tabIndex, -1);
+    const key = (key: string, type = "keydown", repeat = false) =>
+      splitter.dispatchEvent(new KeyboardEvent(type, { key, repeat, bubbles: true }));
+    splitter.focus();
+    key("ArrowRight");
+    key("ArrowRight", "keydown", true);
+    key("Shift", "keyup");
+    assert.deepEqual(calls, ["preview 50", "preview 60"]);
+    splitter.blur();
+    assert.deepEqual(calls, ["preview 50", "preview 60", "commit 60"]);
+    key("ArrowRight", "keyup");
+    assert.deepEqual(calls, ["preview 50", "preview 60", "commit 60"]);
+    key("Enter");
+    key("Enter", "keydown", true);
+    key("Enter", "keyup");
+    key("Enter");
+    key("Enter", "keyup");
+    assert.deepEqual(calls.slice(3), ["preview 0", "commit 0", "preview 60", "commit 60"]);
+    key("ArrowLeft");
+    key("Escape");
+    key("ArrowLeft", "keyup");
+    assert.strictEqual((yield* state).value, 60);
+    assert.deepEqual(calls.slice(7), ["preview 50", "cancel 60"]);
+    key("Home");
+    key("Home", "keyup");
+    assert.deepEqual(calls.slice(9), ["preview 0", "commit 0"]);
+  }).pipe(Effect.provide(DomRenderTemplate.using(document)), Effect.scoped, Effect.runPromise));
+
+it("discards a pointer preview on Escape and ignores the rest of that press", () =>
+  Effect.gen(function* () {
+    document.body.replaceChildren();
+    const state = yield* WindowSplitter.makeState({ value: 40 });
+    const calls: string[] = [];
+    yield* render(
+      WindowSplitter.WindowSplitter({
+        state,
+        primaryPaneId: "pane",
+        valuePerPixel: 1,
+        onValueChange: (value) => Effect.sync(() => calls.push("preview " + value)),
+        onCommit: (value) => Effect.sync(() => calls.push("commit " + value)),
+        onCancel: (value) => Effect.sync(() => calls.push("cancel " + value)),
+      }),
+      document.body,
+    ).pipe(Fx.take(1), Fx.drain);
+    const splitter = document.querySelector<HTMLElement>('[role="separator"]')!;
+    let captured = false;
+    splitter.setPointerCapture = () => {
+      captured = true;
+    };
+    splitter.hasPointerCapture = () => captured;
+    splitter.releasePointerCapture = () => {
+      captured = false;
+    };
+    const pointer = (type: string, clientX: number) =>
+      splitter.dispatchEvent(
+        new PointerEvent(type, {
+          clientX,
+          isPrimary: true,
+          pointerId: 5,
+          buttons: 1,
+          bubbles: true,
+        }),
+      );
+    pointer("pointerdown", 5);
+    pointer("pointermove", 15);
+    splitter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.isFalse(captured);
+    pointer("pointermove", 33);
+    pointer("pointerup", 33);
+    assert.strictEqual((yield* state).value, 40);
+    assert.deepEqual(calls, ["preview 50", "cancel 40"]);
+    pointer("pointerdown", 10);
+    pointer("pointermove", 25);
+    pointer("pointerup", 25);
+    pointer("lostpointercapture", 25);
+    assert.deepEqual(calls.slice(2), ["preview 55", "commit 55"]);
+  }).pipe(Effect.provide(DomRenderTemplate.using(document)), Effect.scoped, Effect.runPromise));

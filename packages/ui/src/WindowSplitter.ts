@@ -1,11 +1,12 @@
 import * as Effect from "effect/Effect";
-import * as Scope from "effect/Scope";
+import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import { Fx, RefSubject } from "@typed/fx";
 import { EventHandler, html, liftRenderableToFx, type Renderable } from "@typed/template";
 import { hydrationRef, type WithHydration } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
-import type { HostResult } from "./Dom/Types.js";
+import * as Pointer from "./Pointer.js";
+import type { HostComponent, HostResult, EffectInput } from "./Dom/Types.js";
 
 /** Visual orientation of the separator between panes.
  * @remarks
@@ -313,171 +314,119 @@ export interface WindowSplitterOptions extends Dom.HostOptions<HTMLDivElement> {
    * @category Availability
    */
   readonly disabled?: Renderable.Any<boolean | null | undefined>;
+  /** Tab order for a separator, including multiple handles for one shared divider. */
+  readonly tabIndex?: Renderable.Any<number>;
+  /** Preview each changed value produced by a user interaction. */
+  readonly onValueChange?: (value: number) => EffectInput;
+  /** Commit on pointer release, matching key release, or keyboard focus loss. */
+  readonly onCommit?: (value: number) => EffectInput;
+  /** Discard the preview. Receives the value at the start of the interaction. */
+  readonly onCancel?: (value: number) => EffectInput;
 }
 
-function internalProps<const Options extends WindowSplitterOptions>(
-  options: Readonly<Options>,
-): (helpers: Dom.InternalPropsHelpers<Options>) => WindowSplitterInternalProps<Options> {
-  const drags = new WeakMap<HTMLElement, {
-    readonly pointerId: number;
-    readonly coordinate: number;
-    readonly value: number;
-    readonly orientation: Orientation;
-    readonly scale: number;
-  }>();
-  const release = (element: HTMLElement) => {
-    const drag = drags.get(element);
-    drags.delete(element);
-    if (drag !== undefined && element.hasPointerCapture(drag.pointerId)) {
-      element.releasePointerCapture(drag.pointerId);
-    }
-  };
-  const pointerRef = Effect.fn(function* (element: HTMLDivElement) {
-    yield* Scope.addFinalizer(yield* Effect.scope, Effect.sync(() => {
-      release(element);
-    }));
-  });
-  const pointerStyle: Fx.Fx<
+type HostOptions<O> = Omit<O, "onValueChange" | "onCommit" | "onCancel">;
+
+function resizeOrigin(
+  { element, event }: Pointer.Input<HTMLDivElement>,
+  options: WindowSplitterOptions,
+) {
+  if (element.getAttribute("aria-disabled") === "true") return;
+  // The visible ARIA snapshot starts the native gesture without yielding to
+  // state acquisition before preventDefault and pointer capture.
+  const valueAttribute = element.getAttribute("aria-valuenow");
+  const value = Number(valueAttribute);
+  const orientation = element.getAttribute("aria-orientation");
+  if (valueAttribute === null || !Number.isFinite(value)) return;
+  const parent = element.parentElement;
+  if (parent === null) return;
+  const vertical = orientation === "vertical";
+  const parentRect = parent.getBoundingClientRect();
+  const separatorRect = element.getBoundingClientRect();
+  // Pointer coordinates and DOMRects use viewport pixels. Convert the
+  // parent's client extent to that same unit, excluding its border/scrollbar.
+  const axisScale = vertical
+    ? parentRect.width / parent.offsetWidth
+    : parentRect.height / parent.offsetHeight;
+  if (!Number.isFinite(axisScale) || axisScale <= 0) return;
+  const extent = vertical
+    ? parent.clientWidth * axisScale - separatorRect.width
+    : parent.clientHeight * axisScale - separatorRect.height;
+  const scale =
+    options.valuePerPixel === undefined ? 100 / extent : options.valuePerPixel / axisScale;
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  event.preventDefault();
+  element.focus();
+  return { value, vertical, scale, coordinate: vertical ? event.clientX : event.clientY };
+}
+
+function pointerStyle<const Options extends WindowSplitterOptions>(options: Options) {
+  const style: Fx.Fx<
     string | Partial<CSSStyleDeclaration>,
     Renderable.Error<Options>,
     Renderable.Services<Options>
   > = liftRenderableToFx<Renderable.Error<Options>, Renderable.Services<Options>>(
     options.props?.style,
-  ).pipe(Fx.map((style: string | Partial<CSSStyleDeclaration> | null | undefined): string | Partial<CSSStyleDeclaration> => {
-    if (typeof style === "string") return `${style};touch-action:none;`;
-    if (typeof style?.cssText === "string") return `${style.cssText};touch-action:none;`;
-    return { ...style, touchAction: "none" };
-  }));
-  const onpointerdown = EventHandler.make((event: PointerEvent) => Effect.sync(() => {
-    const element = Dom.currentTarget<HTMLElement>(event);
-    if (event.button !== 0 || !event.isPrimary || element.getAttribute("aria-disabled") === "true") return;
-    if (drags.has(element)) return;
-    // The visible ARIA snapshot starts the native gesture without yielding to
-    // state acquisition before preventDefault and pointer capture.
-    const valueAttribute = element.getAttribute("aria-valuenow");
-    const value = Number(valueAttribute);
-    const orientation = element.getAttribute("aria-orientation");
-    if (valueAttribute === null || !Number.isFinite(value)) return;
-    const parent = element.parentElement;
-    if (parent === null) return;
-    const vertical = orientation === "vertical";
-    const parentRect = parent.getBoundingClientRect();
-    const separatorRect = element.getBoundingClientRect();
-    // Pointer coordinates and DOMRects use viewport pixels. Convert the
-    // parent's client extent to that same unit, excluding its border/scrollbar.
-    const axisScale = vertical
-      ? parentRect.width / parent.offsetWidth
-      : parentRect.height / parent.offsetHeight;
-    if (!Number.isFinite(axisScale) || axisScale <= 0) return;
-    const extent = vertical
-      ? parent.clientWidth * axisScale - separatorRect.width
-      : parent.clientHeight * axisScale - separatorRect.height;
-    const scale = options.valuePerPixel === undefined
-      ? 100 / extent
-      : options.valuePerPixel / axisScale;
-    if (!Number.isFinite(scale) || scale <= 0) return;
-    event.preventDefault();
-    element.focus();
-    element.setPointerCapture(event.pointerId);
-    drags.set(element, {
-      pointerId: event.pointerId,
-      coordinate: vertical ? event.clientX : event.clientY,
-      value,
-      orientation: vertical ? "vertical" : "horizontal",
-      scale,
-    });
-  }));
-  const onpointermove = EventHandler.make(Effect.fn(function* (event: PointerEvent) {
-    const element = Dom.currentTarget<HTMLElement>(event);
-    const drag = drags.get(element);
-    if (drag === undefined || drag.pointerId !== event.pointerId) return;
-    if (element.getAttribute("aria-disabled") === "true" || (event.buttons & 1) === 0) {
-      release(element);
-      return;
-    }
-    event.preventDefault();
-    const coordinate = drag.orientation === "vertical" ? event.clientX : event.clientY;
-    yield* setValue(options.state, drag.value + (coordinate - drag.coordinate) * drag.scale);
-  }));
-  const endDrag = EventHandler.make((event: PointerEvent) => Effect.sync(() => {
-    const element = Dom.currentTarget<HTMLElement>(event);
-    if (drags.get(element)?.pointerId === event.pointerId) release(element);
-  }));
-  const onkeydown = EventHandler.make(
-    Effect.fn(function* (event: KeyboardEvent) {
-      const current = yield* options.state;
-      if (Dom.currentTarget<HTMLElement>(event).getAttribute("aria-disabled") === "true") {
-        return current;
-      }
-      const delta = keyDelta(event.key, current);
-      if (delta !== undefined) {
-        event.preventDefault();
-        return yield* adjust(options.state, delta);
-      }
-      if (event.key === "Home") {
-        event.preventDefault();
-        return yield* setValue(options.state, current.min);
-      }
-      if (event.key === "End") {
-        event.preventDefault();
-        return yield* setValue(options.state, current.max);
-      }
-      if (event.key === "Enter") {
-        event.preventDefault();
-        return yield* toggleCollapsed(options.state);
-      }
-      return current;
-    }),
+  ).pipe(
+    Fx.map(
+      (
+        style: string | Partial<CSSStyleDeclaration> | null | undefined,
+      ): string | Partial<CSSStyleDeclaration> => {
+        if (typeof style === "string") return `${style};touch-action:none;`;
+        if (typeof style?.cssText === "string") return `${style.cssText};touch-action:none;`;
+        return { ...style, touchAction: "none" };
+      },
+    ),
   );
-  return ({ property }: Dom.InternalPropsHelpers<Options>) =>
-    ({
-      role: "separator",
-      style: pointerStyle,
-      tabindex: 0,
-      "aria-orientation": RefSubject.map(options.state, (state) => state.orientation),
-      "aria-valuenow": RefSubject.map(options.state, (state) => state.value),
-      "aria-valuemin": RefSubject.map(options.state, (state) => state.min),
-      "aria-valuemax": RefSubject.map(options.state, (state) => state.max),
-      "aria-controls": property("primaryPaneId", undefined),
-      "aria-label": property("label", undefined),
-      "aria-valuetext": property("valueText", undefined),
-      "aria-disabled": property("disabled", false),
-      onkeydown,
-      onpointerdown,
-      onpointermove,
-      onpointerup: endDrag,
-      onpointercancel: endDrag,
-      onlostpointercapture: endDrag,
-      ref: hydrationRef(options, pointerRef),
-    }) as const;
+  return style;
 }
+
 type WindowSplitterInternalProps<
   Options extends WindowSplitterOptions,
   E = Effect.Error<Options["state"]>,
   R = Effect.Services<Options["state"]>,
 > = {
   readonly role: "separator";
-  readonly style: Fx.Fx<string | Partial<CSSStyleDeclaration>, Renderable.Error<Options>, Renderable.Services<Options>>;
-  readonly tabindex: 0;
+  readonly style: Fx.Fx<
+    string | Partial<CSSStyleDeclaration>,
+    Renderable.Error<Options>,
+    Renderable.Services<Options>
+  >;
+  readonly tabindex: Dom.NonNullish<Dom.Property<HostOptions<Options>, "tabIndex">> | 0;
   readonly "aria-orientation": RefSubject.Computed<Orientation, E, R>;
   readonly "aria-valuenow": RefSubject.Computed<number, E, R>;
   readonly "aria-valuemin": RefSubject.Computed<number, E, R>;
   readonly "aria-valuemax": RefSubject.Computed<number, E, R>;
-  readonly "aria-controls": Dom.NonNullish<Dom.Property<Options, "primaryPaneId">> | undefined;
-  readonly "aria-label": Dom.NonNullish<Dom.Property<Options, "label">> | undefined;
-  readonly "aria-valuetext": Dom.NonNullish<Dom.Property<Options, "valueText">> | undefined;
-  readonly "aria-disabled": Dom.NonNullish<Dom.Property<Options, "disabled">> | false;
-  readonly onkeydown: EventHandler.EventHandler<KeyboardEvent, E, R>;
-  readonly onpointerdown: EventHandler.EventHandler<PointerEvent>;
-  readonly onpointermove: EventHandler.EventHandler<PointerEvent, E, R>;
-  readonly onpointerup: EventHandler.EventHandler<PointerEvent>;
-  readonly onpointercancel: EventHandler.EventHandler<PointerEvent>;
-  readonly onlostpointercapture: EventHandler.EventHandler<PointerEvent>;
+  readonly "aria-controls":
+    | Dom.NonNullish<Dom.Property<HostOptions<Options>, "primaryPaneId">>
+    | undefined;
+  readonly "aria-label": Dom.NonNullish<Dom.Property<HostOptions<Options>, "label">> | undefined;
+  readonly "aria-valuetext":
+    | Dom.NonNullish<Dom.Property<HostOptions<Options>, "valueText">>
+    | undefined;
+  readonly "aria-disabled": Dom.NonNullish<Dom.Property<HostOptions<Options>, "disabled">> | false;
+  readonly onkeydown: EventHandler.EventHandler<
+    KeyboardEvent,
+    Renderable.Error<Options>,
+    Renderable.Services<Options>
+  >;
+  readonly onkeyup: EventHandler.EventHandler<
+    KeyboardEvent,
+    Renderable.Error<Options>,
+    Renderable.Services<Options>
+  >;
+  readonly onblur: EventHandler.EventHandler<
+    FocusEvent,
+    Renderable.Error<Options>,
+    Renderable.Services<Options>
+  >;
   readonly ref: WithHydration<
     Options["state"],
     (element: HTMLDivElement) => Effect.Effect<void, never, Scope.Scope>
   >;
-};
+} & Omit<
+  Pointer.DragProps<HTMLDivElement, Renderable.Error<Options>, Renderable.Services<Options>>,
+  "ref" | "onkeydown"
+>;
 
 /** Renders a focusable ARIA separator for resizing a pane.
  * @remarks
@@ -489,7 +438,9 @@ type WindowSplitterInternalProps<
  * release, cancellation, lost capture, and Scope teardown end the drag.
  * The host composes caller styles with `touch-action: none` so touch gestures
  * remain resize interactions. The caller binds state to actual pane layout. Disabled state
- * leaves keyboard and pointer activation inert.
+ * leaves keyboard and pointer activation inert. Escape restores the starting
+ * value. Native pointer cancellation retains the live size. Both notify
+ * `onCancel` with the original size. Enter commits its toggle immediately.
  * Running the returned Fx owns real key listeners, reactive ARIA attributes,
  * and the composed ref in its Effect Scope. A custom host must preserve role,
  * tab index, range/relationship attributes, handler, and the composed ref.
@@ -512,20 +463,148 @@ export function WindowSplitter<
 >(
   options: Options,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, WindowSplitterInternalProps<Options>>,
+    Dom.RenderHostProps<HostOptions<Options>, WindowSplitterInternalProps<Options>>,
     "",
     Host
   >,
 ) {
-  return Dom.renderHost<HTMLDivElement>()<
-    Options,
-    WindowSplitterInternalProps<Options>,
-    "",
-    HostResult,
-    Host
-  >(options, host, internalProps<Options>(options), "", (props) => {
-    return html`<div ...${props}></div>`;
+  const { onValueChange, onCommit, onCancel, ...hostOptions } = options;
+  const { state } = options;
+  const rendered = Fx.gen(function* () {
+    let interaction: "pointer" | { key: string; initial: number } | undefined;
+
+    const preview = Effect.fnUntraced(function* (value: number) {
+      const changed = yield* RefSubject.modify(state, (current) => {
+        const next = clamp(value, current.min, current.max);
+        return next === current.value ? [undefined, current] : [next, { ...current, value: next }];
+      });
+      if (changed !== undefined && onValueChange) yield* onValueChange(changed);
+    });
+    const commit = Effect.gen(function* () {
+      if (onCommit) yield* onCommit((yield* state).value);
+    });
+    const cancel = Effect.fnUntraced(function* (value: number, restore: boolean) {
+      if (restore) yield* setValue(state, value);
+      if (onCancel) yield* onCancel(value);
+    });
+
+    const drag = yield* Pointer.drag({
+      start: (input: Pointer.Input<HTMLDivElement>) => {
+        if (interaction) return;
+        const origin = resizeOrigin(input, options);
+        if (!origin) return;
+        return Effect.gen(function* () {
+          interaction = "pointer";
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              interaction = undefined;
+            }),
+          );
+          return origin;
+        });
+      },
+      move: (origin, { event }) => {
+        if (event.type === "pointermove") event.preventDefault();
+        const coordinate = origin.vertical ? event.clientX : event.clientY;
+        return preview(origin.value + (coordinate - origin.coordinate) * origin.scale);
+      },
+      end: () => commit,
+      cancel: (origin, reason) => cancel(origin.value, reason === "escape"),
+    });
+
+    const whileEnabled = (handler: typeof drag.props.onpointermove) =>
+      EventHandler.make((event: PointerEvent) =>
+        Dom.currentTarget<HTMLElement>(event).getAttribute("aria-disabled") === "true"
+          ? drag.cancel
+          : handler.handler(event),
+      );
+
+    const finishKeyboard = (key?: string) =>
+      Effect.suspend(() => {
+        if (
+          !interaction ||
+          interaction === "pointer" ||
+          (key !== undefined && key !== interaction.key)
+        )
+          return Effect.void;
+        interaction = undefined;
+        return commit;
+      });
+    const onkeydown = EventHandler.make(
+      Effect.fnUntraced(function* (event: KeyboardEvent) {
+        if (event.key === "Escape") {
+          if (!interaction) return;
+          if (interaction === "pointer") return yield* drag.props.onkeydown.handler(event);
+          event.preventDefault();
+          const { initial } = interaction;
+          interaction = undefined;
+          return yield* cancel(initial, true);
+        }
+        if (
+          Dom.currentTarget<HTMLElement>(event).getAttribute("aria-disabled") === "true" ||
+          interaction === "pointer"
+        )
+          return;
+        const current = yield* state;
+        const delta = keyDelta(event.key, current);
+        if (delta === undefined && !["Home", "End", "Enter"].includes(event.key)) return;
+        event.preventDefault();
+        if (event.repeat && (!interaction || event.key === "Enter")) return;
+        if (event.key === "Enter") {
+          yield* finishKeyboard();
+          const next = yield* toggleCollapsed(state);
+          if (onValueChange && next.value !== current.value) yield* onValueChange(next.value);
+          return yield* commit;
+        }
+        interaction = { key: event.key, initial: interaction?.initial ?? current.value };
+        yield* preview(
+          delta !== undefined
+            ? current.value + delta
+            : event.key === "Home"
+              ? current.min
+              : current.max,
+        );
+      }),
+    );
+
+    return Dom.renderHost<HTMLDivElement>()<
+      HostOptions<Options>,
+      WindowSplitterInternalProps<Options>,
+      "",
+      HostResult,
+      Host
+    >(
+      hostOptions,
+      host,
+      ({ property }) => ({
+        ...drag.props,
+        role: "separator",
+        style: pointerStyle(options),
+        tabindex: property("tabIndex", 0),
+        "aria-orientation": RefSubject.map(options.state, (state) => state.orientation),
+        "aria-valuenow": RefSubject.map(options.state, (state) => state.value),
+        "aria-valuemin": RefSubject.map(options.state, (state) => state.min),
+        "aria-valuemax": RefSubject.map(options.state, (state) => state.max),
+        "aria-controls": property("primaryPaneId", undefined),
+        "aria-label": property("label", undefined),
+        "aria-valuetext": property("valueText", undefined),
+        "aria-disabled": property("disabled", false),
+        onkeydown,
+        onkeyup: EventHandler.make((event: KeyboardEvent) => finishKeyboard(event.key)),
+        onblur: EventHandler.make<
+          FocusEvent,
+          Renderable.Error<Options>,
+          Renderable.Services<Options>
+        >(() => finishKeyboard()),
+        onpointermove: whileEnabled(drag.props.onpointermove),
+        onpointerup: whileEnabled(drag.props.onpointerup),
+        ref: hydrationRef(options, drag.props.ref),
+      }),
+      "",
+      (props) => html`<div ...${props}></div>`,
+    );
   });
+  return rendered as HostComponent<Options | Host>;
 }
 
 function keyDelta(key: string, state: State): number | undefined {

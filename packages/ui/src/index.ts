@@ -36,6 +36,7 @@ export * as Meter from "./Meter.js";
 export * as MutationObserver from "./MutationObserver.js";
 export * as Role from "./Role.js";
 export * as RadioGroup from "./RadioGroup.js";
+export * as Pointer from "./Pointer.js";
 export * as Popover from "./Popover.js";
 export * as ResizeObserver from "./ResizeObserver.js";
 export * as Separator from "./Separator.js";

@@ -79,7 +79,7 @@ The component captures the primary pointer on a left-button/touch press, keeping
 to the separator even when the pointer crosses into either pane. Vertical separators use horizontal
 movement; horizontal separators use vertical movement. The gesture starts from the current value,
 so grabbing an edge of a thick handle does not snap the layout to the pointer's absolute position.
-Every movement goes through `setValue`, retaining the same min/max clamp as keyboard changes.
+Pointer movement and keyboard changes share the same min/max clamp.
 
 Without `valuePerPixel`, the parent dimension minus separator thickness represents 100 value units.
 This fits the default percentage range and a two-pane grid using `value` and `100 - value` fractional
@@ -94,8 +94,20 @@ so touch movement remains a resize gesture rather than page scrolling. This uses
 style binding and preserves the caller's other style declarations. Keep the full supplied props on
 the actual separator when overriding its host.
 
-The component does not persist preferred widths or set pane CSS itself. Persist a chosen value at
-an application boundary if needed; keep ARIA and visible layout derived from that same value.
+## Preview and commit a resize
+
+Use `onValueChange(value)` for live previews and `onCommit(value)` to persist a size. Both
+callbacks return Effects. [Pointer.drag](/explore/ui-pointer) finishes the final pointer preview
+before committing. A held arrow key commits once on the matching key release or focus loss.
+Enter commits each collapse or restore immediately and ignores automatic key repeats.
+
+Escape restores the starting size and calls `onCancel(initialValue)`. Native pointer cancellation
+also calls `onCancel` and leaves the last size in state. Return an Effect that clears any external
+preview. Preserve `previousValue` when synchronizing layout after a commit so Enter can restore
+the expanded size.
+
+When several handles control one divider, use `tabIndex` to choose which handle participates
+in normal keyboard navigation.
 
 The [APG window splitter pattern](https://www.w3.org/WAI/ARIA/apg/patterns/windowsplitter/) describes
 the focusable separator interaction. [MDN's separator role reference](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/separator_role)
