@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { RefSubject } from "@typed/fx";
 import { EventHandler, html } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -89,10 +90,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category State transitions
  */
-export function setChecked<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  checked: Checked,
-): Effect.Effect<State, E, R> {
+export function setChecked<T extends RefSubject.Any<State>>(state: T, checked: Checked) {
   return RefSubject.update(state, (current) => ({ ...current, checked }));
 }
 
@@ -111,9 +109,7 @@ export function setChecked<E, R>(
  * @since 1.0.0
  * @category State transitions
  */
-export function toggle<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-): Effect.Effect<State, E, R> {
+export function toggle<T extends RefSubject.Any<State>>(state: T) {
   return RefSubject.update(state, (current) => ({
     ...current,
     checked: current.checked === true ? false : true,
@@ -124,14 +120,14 @@ export function toggle<E, R>(
  */
 export interface InputOptions extends Dom.HostOptions<HTMLInputElement> {
   /**
-   * Hydrated state synchronized with the input.
+   * Writable state synchronized with the input.
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
 }
 
-function internalProps<const Options extends InputOptions>(options: Options) {
+function internalProps<const Options extends InputOptions>(options: Readonly<Options>) {
   const checked = RefSubject.map(options.state, (state) => state.checked === true);
   const indeterminate = RefSubject.map(options.state, (state) => state.checked === "mixed");
   const onChange = EventHandler.make(
@@ -149,7 +145,7 @@ function internalProps<const Options extends InputOptions>(options: Options) {
     "?required": property("required", false),
     ".indeterminate": indeterminate,
     onchange: onChange,
-    ref: options.state,
+    ref: hydrationRef(options),
   });
 }
 
@@ -158,7 +154,7 @@ type InputInternalProps<Options extends InputOptions> = ReturnType<
 >;
 
 /**
- * Renders a native checkbox input synchronized with hydrated state.
+ * Renders a native checkbox input synchronized with the supplied state.
  * @remarks
  * Native keyboard, form, disabled, required, and accessibility behavior remain
  * available while state is exposed through RefSubject.
@@ -199,7 +195,7 @@ export function Input<const Options extends InputOptions, const Host extends Hos
     "",
     HostResult,
     Host
-  >(options, host, internalProps(options), "", (i) => {
+  >(options, host, internalProps<Options>(options), "", (i) => {
     return html`<input ...${i} />`;
   });
 }

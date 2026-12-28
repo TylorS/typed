@@ -9,10 +9,10 @@
  * @category Overview
  * @packageDocumentation
  */
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { RefSubject } from "@typed/fx";
 import { html, type Renderable } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -66,10 +66,7 @@ export function makeState(initial: InitialState) {
  * @since 1.0.0
  * @category State transitions
  */
-export function setValue<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  value: number,
-): Effect.Effect<State, E, R> {
+export function setValue<T extends RefSubject.Any<State>>(state: T, value: number) {
   return RefSubject.update(state, (current) => ({ ...current, value }));
 }
 
@@ -77,11 +74,11 @@ export function setValue<E, R>(
  */
 export interface MeterOptions extends Dom.HostOptions<HTMLMeterElement> {
   /**
-   * Hydrated value state borrowed by the element.
+   * Writable value state borrowed by the element.
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Lower bound of the measured range.
    * @since 1.0.0
@@ -120,7 +117,7 @@ export interface MeterOptions extends Dom.HostOptions<HTMLMeterElement> {
   readonly content?: Renderable.Any;
 }
 
-function internalProps<const Options extends MeterOptions>(options: Options) {
+function internalProps<const Options extends MeterOptions>(options: Readonly<Options>) {
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       value: RefSubject.map(options.state, (state) => state.value),
@@ -129,7 +126,7 @@ function internalProps<const Options extends MeterOptions>(options: Options) {
       low: property("low", undefined),
       high: property("high", undefined),
       optimum: property("optimum", undefined),
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type MeterInternalProps<Options extends MeterOptions> = ReturnType<
@@ -182,7 +179,7 @@ export function Meter<const Options extends MeterOptions, const Host extends Hos
     Dom.NonNullish<Dom.Property<Options, "content">> | "",
     HostResult,
     Host
-  >(options, host, internalProps(options), options.content ?? "", (props, content) => {
+  >(options, host, internalProps<Options>(options), options.content ?? "", (props, content) => {
     return html`<meter ...${props}>${content}</meter>`;
   });
 }

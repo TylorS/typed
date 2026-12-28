@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { RefSubject } from "@typed/fx";
 import { EventHandler, html, type Renderable } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -67,10 +68,7 @@ export function makeState(initial: InitialState) {
  * @since 1.0.0
  * @category State transitions
  */
-export function setValue<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  value: number,
-): Effect.Effect<State, E, R> {
+export function setValue<T extends RefSubject.Any<State>>(state: T, value: number) {
   return RefSubject.update(state, (current) => ({ ...current, value }));
 }
 
@@ -78,11 +76,11 @@ export function setValue<E, R>(
  */
 export interface SpinButtonOptions extends Dom.HostOptions<HTMLInputElement> {
   /**
-   * Hydrated value state.
+   * Writable value state.
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Native minimum value.
    * @since 1.0.0
@@ -103,7 +101,7 @@ export interface SpinButtonOptions extends Dom.HostOptions<HTMLInputElement> {
   readonly step?: Renderable.Any<number | "any" | null | undefined>;
 }
 
-function internalProps<const Options extends SpinButtonOptions>(options: Options) {
+function internalProps<const Options extends SpinButtonOptions>(options: Readonly<Options>) {
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       type: "number",
@@ -117,7 +115,7 @@ function internalProps<const Options extends SpinButtonOptions>(options: Options
           setValue(options.state, Dom.currentTarget<HTMLInputElement>(event).valueAsNumber),
         ),
       ),
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type SpinButtonInternalProps<Options extends SpinButtonOptions> = ReturnType<
@@ -169,7 +167,7 @@ export function SpinButton<
     "",
     HostResult,
     Host
-  >(options, host, internalProps(options), "", (props) => {
+  >(options, host, internalProps<Options>(options), "", (props) => {
     return html`<input ...${props} />`;
   });
 }

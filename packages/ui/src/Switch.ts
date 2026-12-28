@@ -9,10 +9,10 @@
  * @category Overview
  * @packageDocumentation
  */
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { RefSubject } from "@typed/fx";
 import { html, type Renderable } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -72,10 +72,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category State transitions
  */
-export function setChecked<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  checked: boolean,
-): Effect.Effect<State, E, R> {
+export function setChecked<T extends RefSubject.Any<State>>(state: T, checked: boolean) {
   return RefSubject.update(state, (current) => ({ ...current, checked }));
 }
 
@@ -94,9 +91,7 @@ export function setChecked<E, R>(
  * @since 1.0.0
  * @category State transitions
  */
-export function toggle<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-): Effect.Effect<State, E, R> {
+export function toggle<T extends RefSubject.Any<State>>(state: T) {
   return RefSubject.update(state, (current) => ({ ...current, checked: !current.checked }));
 }
 
@@ -104,11 +99,11 @@ export function toggle<E, R>(
  */
 export interface SwitchOptions extends Dom.HostOptions<HTMLButtonElement> {
   /**
-   * Hydrated state synchronized with `aria-checked`.
+   * Writable state synchronized with `aria-checked`.
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Visible content and accessible name.
    * @since 1.0.0
@@ -117,7 +112,7 @@ export interface SwitchOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly content: Renderable.Any;
 }
 
-function internalProps<const Options extends SwitchOptions>(options: Options) {
+function internalProps<const Options extends SwitchOptions>(options: Readonly<Options>) {
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       type: "button",
@@ -125,7 +120,7 @@ function internalProps<const Options extends SwitchOptions>(options: Options) {
       "aria-checked": RefSubject.map(options.state, (state) => state.checked),
       "?disabled": property("disabled", false),
       onclick: toggle(options.state),
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type SwitchInternalProps<Options extends SwitchOptions> = ReturnType<
@@ -139,7 +134,7 @@ type SwitchInternalProps<Options extends SwitchOptions> = ReturnType<
  * boolean state and real DOM click events.
  * Running the Fx owns listener/state subscriptions in its Effect Scope. A
  * custom host must preserve button type, role, `aria-checked`, click handler,
- * and the single hydration ref owner.
+ * and the supplied ref.
  * @example
  * ```ts
  * import { RefSubject } from "@typed/fx";
@@ -178,7 +173,7 @@ export function Switch<const Options extends SwitchOptions, const Host extends H
     Options["content"],
     HostResult,
     Host
-  >(options, host, internalProps(options), options.content, (props, content) => {
+  >(options, host, internalProps<Options>(options), options.content, (props, content) => {
     return html`<button ...${props}>${content}</button>`;
   });
 }

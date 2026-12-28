@@ -3,8 +3,8 @@ import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import { Fx, RefSubject } from "@typed/fx";
 import { EventHandler, html, liftRenderableToFx, type Renderable } from "@typed/template";
+import { hydrationRef, type WithHydration } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
-import type { ComposedRef } from "./Dom/Refs.js";
 import type { HostResult } from "./Dom/Types.js";
 
 /** Visual orientation of the separator between panes.
@@ -190,10 +190,7 @@ export function makeState(initial: InitialState) {
  * @since 1.0.0
  * @category Bounded resizing
  */
-export function setValue<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  value: number,
-): Effect.Effect<State, E, R> {
+export function setValue<T extends RefSubject.Any<State>>(state: T, value: number) {
   return RefSubject.update(state, (current) => ({
     ...current,
     value: clamp(value, current.min, current.max),
@@ -219,10 +216,7 @@ export function setValue<E, R>(
  * @since 1.0.0
  * @category Bounded resizing
  */
-export function adjust<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  delta: number,
-): Effect.Effect<State, E, R> {
+export function adjust<T extends RefSubject.Any<State>>(state: T, delta: number) {
   return RefSubject.update(state, (current) => ({
     ...current,
     value: clamp(current.value + delta, current.min, current.max),
@@ -248,9 +242,7 @@ export function adjust<E, R>(
  * @since 1.0.0
  * @category Collapse and restore
  */
-export function toggleCollapsed<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-): Effect.Effect<State, E, R> {
+export function toggleCollapsed<T extends RefSubject.Any<State>>(state: T) {
   return RefSubject.update(state, (current) =>
     current.value === current.min
       ? { ...current, value: clamp(current.previousValue, current.min, current.max) }
@@ -268,14 +260,14 @@ export function toggleCollapsed<E, R>(
  * @category Resize separator
  */
 export interface WindowSplitterOptions extends Dom.HostOptions<HTMLDivElement> {
-  /** Hydrated sizing state.
+  /** Writable sizing state.
    * @remarks
    * One source drives keyboard updates and every ARIA range attribute.
    * The splitter borrows state; its original Scope owns it.
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Id of the pane controlled by the splitter.
    * @remarks
    * `aria-controls` makes the resizing relationship explicit.
@@ -324,7 +316,7 @@ export interface WindowSplitterOptions extends Dom.HostOptions<HTMLDivElement> {
 }
 
 function internalProps<const Options extends WindowSplitterOptions>(
-  options: Options,
+  options: Readonly<Options>,
 ): (helpers: Dom.InternalPropsHelpers<Options>) => WindowSplitterInternalProps<Options> {
   const drags = new WeakMap<HTMLElement, {
     readonly pointerId: number;
@@ -456,31 +448,35 @@ function internalProps<const Options extends WindowSplitterOptions>(
       onpointerup: endDrag,
       onpointercancel: endDrag,
       onlostpointercapture: endDrag,
-      ref: Dom.composeRefs(options.state, pointerRef),
+      ref: hydrationRef(options, pointerRef),
     }) as const;
 }
-type WindowSplitterInternalProps<Options extends WindowSplitterOptions> = {
+type WindowSplitterInternalProps<
+  Options extends WindowSplitterOptions,
+  E = Effect.Error<Options["state"]>,
+  R = Effect.Services<Options["state"]>,
+> = {
   readonly role: "separator";
   readonly style: Fx.Fx<string | Partial<CSSStyleDeclaration>, Renderable.Error<Options>, Renderable.Services<Options>>;
   readonly tabindex: 0;
-  readonly "aria-orientation": RefSubject.Computed<Orientation, Schema.SchemaError>;
-  readonly "aria-valuenow": RefSubject.Computed<number, Schema.SchemaError>;
-  readonly "aria-valuemin": RefSubject.Computed<number, Schema.SchemaError>;
-  readonly "aria-valuemax": RefSubject.Computed<number, Schema.SchemaError>;
+  readonly "aria-orientation": RefSubject.Computed<Orientation, E, R>;
+  readonly "aria-valuenow": RefSubject.Computed<number, E, R>;
+  readonly "aria-valuemin": RefSubject.Computed<number, E, R>;
+  readonly "aria-valuemax": RefSubject.Computed<number, E, R>;
   readonly "aria-controls": Dom.NonNullish<Dom.Property<Options, "primaryPaneId">> | undefined;
   readonly "aria-label": Dom.NonNullish<Dom.Property<Options, "label">> | undefined;
   readonly "aria-valuetext": Dom.NonNullish<Dom.Property<Options, "valueText">> | undefined;
   readonly "aria-disabled": Dom.NonNullish<Dom.Property<Options, "disabled">> | false;
-  readonly onkeydown: EventHandler.EventHandler<KeyboardEvent, Schema.SchemaError>;
+  readonly onkeydown: EventHandler.EventHandler<KeyboardEvent, E, R>;
   readonly onpointerdown: EventHandler.EventHandler<PointerEvent>;
-  readonly onpointermove: EventHandler.EventHandler<PointerEvent, Schema.SchemaError>;
+  readonly onpointermove: EventHandler.EventHandler<PointerEvent, E, R>;
   readonly onpointerup: EventHandler.EventHandler<PointerEvent>;
   readonly onpointercancel: EventHandler.EventHandler<PointerEvent>;
   readonly onlostpointercapture: EventHandler.EventHandler<PointerEvent>;
-  readonly ref: ComposedRef<
-    RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
+  readonly ref: WithHydration<
+    Options["state"],
     (element: HTMLDivElement) => Effect.Effect<void, never, Scope.Scope>
-  > | undefined;
+  >;
 };
 
 /** Renders a focusable ARIA separator for resizing a pane.
@@ -495,8 +491,8 @@ type WindowSplitterInternalProps<Options extends WindowSplitterOptions> = {
  * remain resize interactions. The caller binds state to actual pane layout. Disabled state
  * leaves keyboard and pointer activation inert.
  * Running the returned Fx owns real key listeners, reactive ARIA attributes,
- * and the hydration ref in its Effect Scope. A custom host must preserve role,
- * tab index, range/relationship attributes, handler, and one hydration owner.
+ * and the composed ref in its Effect Scope. A custom host must preserve role,
+ * tab index, range/relationship attributes, handler, and the composed ref.
  * @example
  * ```ts
  * import { Effect } from "effect"
@@ -527,7 +523,7 @@ export function WindowSplitter<
     "",
     HostResult,
     Host
-  >(options, host, internalProps(options), "", (props) => {
+  >(options, host, internalProps<Options>(options), "", (props) => {
     return html`<div ...${props}></div>`;
   });
 }

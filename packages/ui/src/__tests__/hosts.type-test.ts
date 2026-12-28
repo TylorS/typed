@@ -333,6 +333,10 @@ expectTypeOf(
   ),
 ).toEqualTypeOf<Rendered<"read" | "registration", "layout" | "registry">>();
 
+declare const externalSplitter: RefSubject.RefSubject<UI.WindowSplitter.State, "resize", "layout">;
+expectTypeOf(
+  UI.WindowSplitter.WindowSplitter({ state: externalSplitter, primaryPaneId: "pane", ref }, host),
+).toEqualTypeOf<Rendered<"resize" | "ref-error", "layout" | "ref-service">>();
 declare const externalMenu: RefSubject.RefSubject<UI.Menu.State, "menu", "popup">;
 expectTypeOf(
   UI.Menu.SubmenuTrigger({ state: menu, submenu: externalMenu, id, content }, host),

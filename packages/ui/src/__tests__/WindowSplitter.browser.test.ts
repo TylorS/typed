@@ -6,10 +6,20 @@ import { userEvent } from "vitest/browser";
 import * as WindowSplitter from "../WindowSplitter.js";
 
 describe("typed/ui/WindowSplitter in browsers", () => {
-  it("adjusts, collapses, and restores the primary pane with APG keys", async () => {
+  it.each(["hydrated", "ordinary"])("controls %s state with APG keys", async (kind) => {
     document.body.replaceChildren();
     await Effect.gen(function* () {
-      const state = yield* WindowSplitter.makeState({ value: 40, step: 10 });
+      const state =
+        kind === "hydrated"
+          ? yield* WindowSplitter.makeState({ value: 40, step: 10 })
+          : yield* RefSubject.make<WindowSplitter.State>({
+              value: 40,
+              previousValue: 40,
+              min: 0,
+              max: 100,
+              step: 10,
+              orientation: "vertical",
+            });
       yield* render(
         WindowSplitter.WindowSplitter({
           state,

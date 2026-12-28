@@ -19,10 +19,10 @@ describe("typed/ui value controls in browsers", () => {
 
       const control = document.querySelector('[role="switch"]') as HTMLButtonElement;
       control.click();
-      yield* Effect.sleep(0);
-
+      yield* Effect.promise(() =>
+        vi.waitFor(() => assert.strictEqual(control.getAttribute("aria-checked"), "true")),
+      );
       assert.strictEqual((yield* state).checked, true);
-      assert.strictEqual(control.getAttribute("aria-checked"), "true");
     }).pipe(Effect.provide(DomRenderTemplate.using(document)), Effect.scoped, Effect.runPromise);
   });
 
