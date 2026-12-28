@@ -65,10 +65,12 @@ export interface Options {
  * @since 1.0.0
  * @category Native synchronization
  */
-export function ref<S extends State, E, R>(
-  state: RefSubject.RefSubject<S, E, R>,
+export function ref<T extends RefSubject.Computed<State, any, any>>(
+  state: T,
   options: Options = {},
-): (element: HTMLDialogElement) => Effect.Effect<void, E, R | Scope.Scope> {
+): (
+  element: HTMLDialogElement,
+) => Effect.Effect<void, Effect.Error<T>, Effect.Services<T> | Scope.Scope> {
   return Effect.fn(function* (element) {
     let pending: Fiber.Fiber<void> | undefined;
     yield* Effect.forkScoped(

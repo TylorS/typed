@@ -10,6 +10,7 @@ import {
   type RenderEvent,
   type RenderTemplate,
 } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 import * as NativeDetails from "./NativeDetails.js";
@@ -110,10 +111,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category Open state
  */
-export function setOpen<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  open: boolean,
-): Effect.Effect<State, E, R> {
+export function setOpen<T extends RefSubject.Any<State>>(state: T, open: boolean) {
   return RefSubject.update(state, (current) => ({ ...current, open }));
 }
 
@@ -200,7 +198,7 @@ export function Button<const Options extends ButtonOptions, const Host extends H
  * @category Native content host
  */
 export interface ContentOptions extends Dom.HostOptions<HTMLDetailsElement> {
-  /** Hydrated state synchronized with the details element.
+  /** Writable state synchronized with the details element.
    * @remarks
    * ## Why
    * Native toggle events and application updates converge on one source.
@@ -209,7 +207,7 @@ export interface ContentOptions extends Dom.HostOptions<HTMLDetailsElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Summary and disclosed body content.
    * @remarks
    * ## Why
@@ -222,7 +220,7 @@ export interface ContentOptions extends Dom.HostOptions<HTMLDetailsElement> {
   readonly content: Renderable.Any;
 }
 
-function contentInternalProps<const Options extends ContentOptions>(options: Options) {
+function contentInternalProps<const Options extends ContentOptions>(options: Readonly<Options>) {
   return () =>
     ({
       ontoggle: EventHandler.make(
@@ -230,7 +228,7 @@ function contentInternalProps<const Options extends ContentOptions>(options: Opt
           setOpen(options.state, Dom.currentTarget<HTMLDetailsElement>(event).open),
         ),
       ),
-      ref: Dom.composeRefs(options.state, NativeDetails.ref(options.state)),
+      ref: hydrationRef(options, NativeDetails.ref(options.state)),
     }) as const;
 }
 
@@ -238,14 +236,14 @@ type ContentInternalProps<Options extends ContentOptions> = ReturnType<
   ReturnType<typeof contentInternalProps<Options>>
 >;
 
-/** Renders native details content synchronized with hydrated state.
+/** Renders native details content synchronized with the supplied state.
  * @remarks
  * ## Why
  * Native disclosure behavior, semantics, and `toggle` events stay intact while
  * Effect state can control or observe visibility.
  * ## Ownership and lifetime
  * Running the Fx owns the native listener and scoped observer. A custom host
- * must preserve the toggle handler and exactly one composed hydration ref.
+ * must preserve the toggle handler and the composed ref.
  * @example
  * ```ts
  * import { Effect } from "effect"
@@ -283,7 +281,7 @@ export function Content<
     Options["content"],
     HostResult,
     Host
-  >(options, host, contentInternalProps(options), options.content, (props, content) => {
+  >(options, host, contentInternalProps<Options>(options), options.content, (props, content) => {
     return html`<details ...${props}>${content}</details>`;
   });
 }

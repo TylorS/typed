@@ -10,6 +10,7 @@ import {
   type RenderEvent,
   type RenderTemplate,
 } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 import * as NativePopover from "./NativePopover.js";
@@ -111,10 +112,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category Open state
  */
-export function setOpen<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  open: boolean,
-): Effect.Effect<State, E, R> {
+export function setOpen<T extends RefSubject.Any<State>>(state: T, open: boolean) {
   return RefSubject.update(state, (current) => ({ ...current, open }));
 }
 
@@ -129,7 +127,7 @@ export function setOpen<E, R>(
  * @category Opening controls
  */
 export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
-  /** Hydrated state shared with popover content.
+  /** Writable state shared with popover content.
    * @remarks
    * ## Why
    * It drives `aria-expanded` and fallback activation from one source.
@@ -138,7 +136,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Id of content targeted through native `popovertarget`.
    * @remarks
    * ## Why
@@ -161,7 +159,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly content: Renderable.Any;
 }
 
-function triggerInternalProps<const Options extends TriggerOptions>(options: Options) {
+function triggerInternalProps<const Options extends TriggerOptions>(options: Readonly<Options>) {
   const open = RefSubject.map(options.state, (state) => state.open);
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
@@ -229,7 +227,7 @@ export function Trigger<
   >(
     options,
     host,
-    triggerInternalProps(options),
+    triggerInternalProps<Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -245,7 +243,7 @@ export function Trigger<
  * @category Native content host
  */
 export interface ContentOptions extends Dom.HostOptions<HTMLDivElement> {
-  /** Hydrated state synchronized with native popover visibility.
+  /** Writable state synchronized with native popover visibility.
    * @remarks
    * ## Why
    * Native toggle events and application updates converge on one source.
@@ -254,7 +252,7 @@ export interface ContentOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Content rendered in the top layer.
    * @remarks
    * ## Why
@@ -267,7 +265,7 @@ export interface ContentOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function contentInternalProps<const Options extends ContentOptions>(options: Options) {
+function contentInternalProps<const Options extends ContentOptions>(options: Readonly<Options>) {
   return () =>
     ({
       popover: "manual",
@@ -281,7 +279,7 @@ function contentInternalProps<const Options extends ContentOptions>(options: Opt
       ontoggle: EventHandler.make(
         Effect.fn((event: Event) => setOpen(options.state, Dom.toggleState(event) === "open")),
       ),
-      ref: Dom.composeRefs(options.state, NativePopover.ref(options.state)),
+      ref: hydrationRef(options, NativePopover.ref(options.state)),
     }) as const;
 }
 
@@ -297,7 +295,7 @@ type ContentInternalProps<Options extends ContentOptions> = ReturnType<
  * ## Ownership and lifetime
  * Running the Fx owns listeners and the NativePopover observer in its Effect
  * Scope. A custom host must preserve `popover="manual"`, the toggle handler, and
- * the single composed hydration ref.
+ * the composed ref.
  * @example
  * ```ts
  * import { Effect } from "effect"
@@ -332,7 +330,7 @@ export function Content<
     Options["content"],
     HostResult,
     Host
-  >(options, host, contentInternalProps(options), options.content, (props, content) => {
+  >(options, host, contentInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }

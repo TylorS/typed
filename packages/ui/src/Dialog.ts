@@ -10,6 +10,7 @@ import {
   type RenderEvent,
   type RenderTemplate,
 } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 import * as NativeDialog from "./NativeDialog.js";
@@ -36,10 +37,7 @@ export interface State {
   readonly open: boolean;
 }
 
-const dialogs = new WeakMap<
-  RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  HTMLDialogElement
->();
+const dialogs = new WeakMap<RefSubject.Any<State>, HTMLDialogElement>();
 
 /** Optional initial dialog state.
  * @remarks
@@ -116,10 +114,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category Open state
  */
-export function setOpen<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  open: boolean,
-): Effect.Effect<State, E, R> {
+export function setOpen<T extends RefSubject.Any<State>>(state: T, open: boolean) {
   return RefSubject.update(state, (current) => ({ ...current, open }));
 }
 
@@ -143,7 +138,7 @@ export function setOpen<E, R>(
  * @since 1.0.0
  * @category Direct dismissal
  */
-export function close<E, R>(state: RefSubject.RefSubject<State, E, R>): Effect.Effect<State, E, R> {
+export function close<T extends RefSubject.Any<State>>(state: T) {
   return setOpen(state, false);
 }
 
@@ -155,8 +150,8 @@ export function close<E, R>(state: RefSubject.RefSubject<State, E, R>): Effect.E
  * cancelable `cancel` event and calls `close()` only when it is accepted, so
  * user handlers retain the same veto point.
  * ## Ownership and lifetime
- * The Effect consults the dialog currently registered for the hydrated state;
- * registration is removed when `Content`'s Scope closes. No dialog is retained
+ * The Effect consults the dialog currently registered for the supplied state.
+ * Registration is removed when `Content`'s Scope closes. No dialog is retained
  * after that finalizer.
  * @example
  * ```ts
@@ -172,7 +167,7 @@ export function close<E, R>(state: RefSubject.RefSubject<State, E, R>): Effect.E
  * @category Cancelable dismissal
  */
 export function requestClose(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
+  state: RefSubject.Any<State>,
   returnValue?: string,
 ): Effect.Effect<void> {
   return Effect.sync(() => {
@@ -197,7 +192,7 @@ export function requestClose(
  * @category Opening controls
  */
 export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
-  /** Hydrated state shared with dialog content.
+  /** Writable state shared with dialog content.
    * @remarks
    * ## Why
    * One source drives `aria-expanded` and dialog visibility.
@@ -206,7 +201,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Dialog id targeted by native command attributes.
    * @remarks
    * ## Why
@@ -232,7 +227,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly content: Renderable.Any;
 }
 
-function triggerInternalProps<const Options extends TriggerOptions>(options: Options) {
+function triggerInternalProps<const Options extends TriggerOptions>(options: Readonly<Options>) {
   const open = RefSubject.map(options.state, (state) => state.open);
   const show = setOpen(options.state, true);
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
@@ -299,14 +294,14 @@ export function Trigger<
   >(
     options,
     host,
-    triggerInternalProps(options),
+    triggerInternalProps<Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
 }
 
 interface ContentOptionsBase extends Dom.HostOptions<HTMLDialogElement> {
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   readonly content: Renderable.Any;
   readonly id?: string;
   readonly describedBy?: Renderable.Any<string | null | undefined>;
@@ -346,7 +341,7 @@ type AccessibleName =
  */
 export type ContentOptions = ContentOptionsBase & AccessibleName;
 
-function contentInternalProps<const Options extends ContentOptions>(options: Options) {
+function contentInternalProps<const Options extends ContentOptions>(options: Readonly<Options>) {
   const synchronize = NativeDialog.ref(options.state, { modal: options.modal });
   return ({ property }: Dom.InternalPropsHelpers<Options>) => ({
     id: property("id", undefined),
@@ -366,12 +361,12 @@ function contentInternalProps<const Options extends ContentOptions>(options: Opt
         setOpen(options.state, Dom.currentTarget<HTMLDialogElement>(event).open),
       ),
     ),
-    ref: Dom.composeRefs(options.state, Dom.composeRefs(synchronize, dialogRef(options.state))),
+    ref: hydrationRef(options, Dom.composeRefs(synchronize, dialogRef(options.state))),
   });
 }
 
 function dialogRef(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
+  state: RefSubject.Any<State>,
 ): (dialog: HTMLDialogElement) => Effect.Effect<void, never, Scope.Scope> {
   return Effect.fn(function* (dialog) {
     dialogs.set(state, dialog);
@@ -390,7 +385,7 @@ type ContentInternalProps<Options extends ContentOptions> = ReturnType<
 >;
 
 /**
- * Renders native dialog content synchronized with hydrated state.
+ * Renders native dialog content synchronized with the supplied state.
  * @remarks
  * ## Why
  * `Content` uses a real `<dialog>` and its `show()`, `showModal()`, `close()`,
@@ -400,8 +395,7 @@ type ContentInternalProps<Options extends ContentOptions> = ReturnType<
  * Running the Fx owns native listeners, dialog registration, and the
  * NativeDialog observer in its Effect Scope. Finalization removes registration
  * only when it still points at this element. A custom host must preserve native
- * dialog identity, naming props, lifecycle handlers, and exactly one hydration
- * ref owner.
+ * dialog identity, naming props, lifecycle handlers, and the composed ref.
  * @example
  * ```ts
  * import { Effect } from "effect"
@@ -441,7 +435,7 @@ export function Content<
     Options["content"],
     HostResult,
     Host
-  >(options, host, contentInternalProps(options), options.content, (props, content) => {
+  >(options, host, contentInternalProps<Options>(options), options.content, (props, content) => {
     return html`<dialog ...${props}>${content}</dialog>`;
   });
 }
@@ -469,7 +463,7 @@ export const Dialog = Content;
  * @category Direct dismissal
  */
 export interface CloseOptions extends Dom.HostOptions<HTMLButtonElement> {
-  /** Hydrated state for fallback close behavior.
+  /** Writable state for fallback close behavior.
    * @remarks
    * ## Why
    * Closing remains available when no native command target id is supplied.
@@ -478,7 +472,7 @@ export interface CloseOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /** Dialog id targeted by native command attributes.
    * @remarks
    * ## Why
@@ -505,7 +499,7 @@ export interface CloseOptions extends Dom.HostOptions<HTMLButtonElement> {
 }
 
 function closeInternalProps<const Options extends CloseOptions>(
-  options: Options,
+  options: Readonly<Options>,
   requestCloseLifecycle: boolean,
 ) {
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
@@ -574,7 +568,7 @@ export function Close<const Options extends CloseOptions, const Host extends Hos
   >(
     options,
     host,
-    closeInternalProps(options, false),
+    closeInternalProps<Options>(options, false),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -637,7 +631,7 @@ export function RequestClose<
   >(
     options,
     host,
-    closeInternalProps(options, true),
+    closeInternalProps<Options>(options, true),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
