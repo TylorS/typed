@@ -54,6 +54,47 @@ The finalizer removes only the exact item instance it registered. An old Scope e
 
 Equality compares element handles by identity and metadata/value appropriately; it does not traverse browser internals. Reuse the actual host element, not a detached clone or a wrapper whose position differs from the control.
 
+## Follow a target across remounts
+
+`Collection.element(items, id)` returns a read-only `Computed<Option<Element>>`. A read gives
+the current registration. A subscription tracks replacements by element identity, so updating
+a sibling leaves an in-progress focus request alone. An absent item or an item without an
+element yields `None`.
+
+For example, a tab can move to another panel while a drag preview is active. Keep focus on the
+workspace root until the requested button connects. The following Effect handles one request.
+
+```ts
+import { Fx, type RefSubject } from "@typed/fx";
+import { Collection, Dom } from "@typed/ui";
+import { Effect, Option } from "effect";
+
+function restoreTab(
+  root: HTMLElement,
+  buttons: RefSubject.Computed<Collection.State<string, HTMLButtonElement>>,
+  id: string,
+) {
+  const target = Collection.element(buttons, id);
+  const connected = Fx.switchMap(target, (current) =>
+    Option.isNone(current)
+      ? Fx.empty
+      : Fx.fromEffect(Effect.as(Dom.whenConnected(current.value), current.value)),
+  );
+
+  return Effect.gen(function* () {
+    const button = yield* Fx.first(connected);
+    if (Option.isSome(button) && root.ownerDocument.activeElement === root) {
+      button.value.focus({ preventScroll: true });
+    }
+  });
+}
+```
+
+Run the request in a scope that ends on blur, a new request, or removal of the logical tab.
+Keep it alive through temporary unregistration during a move. Passing `None` through
+`switchMap` interrupts the old button's connection wait. Filtering out `None` beforehand
+would leave that wait running. `Fx.first` stops listening after the first connected target.
+
 ## Registration order is not visual order
 
 `enabledItems` excludes `disabled: true`. `byDomOrder` returns a sorted copy using `compareDocumentPosition` where available, preserving fallback order when handles cannot be compared. Data-only collections are valid for tests, but cannot prove browser order after DOM movement. Reordering registered controls does not require reassigning their IDs.

@@ -1,12 +1,48 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
-import { RefSubject } from "@typed/fx";
+import { Fx, RefSubject } from "@typed/fx";
+import { Deferred, Fiber, Option } from "effect";
 import { Window } from "happy-dom";
 import { assert, describe, it } from "vitest";
 import * as Collection from "../Collection.js";
 
 describe("typed/ui/Collection", () => {
+  it("follows one element by identity across registrations and scoped replacements", () =>
+    Effect.gen(function* () {
+      const collection = yield* Collection.makeState<string, object>([{ id: "tab" }]);
+      const target = Collection.element(collection, "tab");
+      const first = {};
+      const replacement = {};
+      const firstScope = yield* Scope.make();
+      const nextScope = yield* Scope.make();
+      const ready = yield* Deferred.make<void>();
+      const seen: Array<object | undefined> = [];
+      const observer = yield* Effect.forkScoped(
+        Fx.observe(target, (value) => {
+          seen.push(Option.getOrUndefined(value));
+          return Deferred.succeed(ready, undefined);
+        }),
+      );
+      yield* Deferred.await(ready);
+      assert.isTrue(Option.isNone(yield* target));
+      const register = Collection.ref(collection, { id: "tab" });
+      yield* register(first).pipe(Scope.provide(firstScope));
+      yield* Collection.register(collection, { id: "other", element: {} });
+      yield* register(replacement).pipe(Scope.provide(nextScope));
+      yield* Scope.close(firstScope, Exit.void);
+      assert.strictEqual(Option.getOrUndefined(yield* target), replacement);
+      yield* Scope.close(nextScope, Exit.void);
+      assert.isTrue(Option.isNone(yield* target));
+      yield* Fiber.interrupt(observer);
+      assert.strictEqual(yield* collection.subscriberCount, 0);
+      assert.lengthOf(seen, 4);
+      assert.isUndefined(seen[0]);
+      assert.strictEqual(seen[1], first);
+      assert.strictEqual(seen[2], replacement);
+      assert.isUndefined(seen[3]);
+    }).pipe(Effect.scoped, Effect.runPromise));
+
   it("removes an item when its registration scope closes", () =>
     Effect.gen(function* () {
       const collection = yield* Collection.makeState<string>();

@@ -207,3 +207,31 @@ it("keeps one-value computed behavior independent from an active multiple subscr
     yield* RefSubject.set(value, 2);
     expect(multiple).toEqual([2, 4]);
   }).pipe(Effect.scoped, Effect.runPromise));
+
+it("compares observed inputs before projection while sampling the current version", () =>
+  Effect.gen(function* () {
+    const source = yield* RefSubject.make("a");
+    const projected: string[] = [];
+    const view = RefSubject.makeComputed(
+      source,
+      (text) => Effect.sync(() => {
+        projected.push(text);
+        return text;
+      }),
+      (left, right) => left.toLowerCase() === right.toLowerCase(),
+    );
+    const ready = yield* Deferred.make<void>();
+    const seen: string[] = [];
+    yield* Effect.forkScoped(
+      Fx.observe(view, (text) => {
+        seen.push(text);
+        return Deferred.succeed(ready, undefined);
+      }),
+    );
+    yield* Deferred.await(ready);
+    yield* RefSubject.set(source, "A");
+    expect(projected).toEqual(["a"]);
+    expect(yield* view).toBe("A");
+    yield* RefSubject.set(source, "b");
+    expect(seen).toEqual(["a", "b"]);
+  }).pipe(Effect.scoped, Effect.runPromise));

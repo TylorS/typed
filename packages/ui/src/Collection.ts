@@ -14,8 +14,9 @@
  */
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
-import { RefSubject } from "@typed/fx";
+import { RefSubject, Versioned } from "@typed/fx";
 import * as Equivalence from "effect/Equivalence";
 
 /**
@@ -143,6 +144,28 @@ export function makeState<Value = unknown, Element extends object = globalThis.E
 ): Effect.Effect<RefSubject.RefSubject<State<Value, Element>>, never, Scope.Scope> {
   // DOM elements are runtime handles; structural equality would traverse browser internals.
   return RefSubject.make(initial, { eq: Equivalence.Array(itemEquivalence<Value, Element>()) });
+}
+
+/**
+ * Tracks the element registered for an ID, including replacements under the same ID.
+ *
+ * @remarks
+ * Missing items and items without an element produce `None`. Registration can
+ * precede DOM insertion. Use `Dom.whenConnected` for work that needs connection.
+ *
+ * @since 1.0.0
+ * @category Item registration
+ */
+export function element<Value, Element extends object, E, R>(
+  collection: RefSubject.Computed<State<Value, Element>, E, R>,
+  id: string,
+): RefSubject.Computed<Option.Option<Element>, E, R> {
+  const lookup = (items: State<Value, Element>) => items.find((item) => item.id === id)?.element;
+  return RefSubject.makeComputed(
+    Versioned.map(collection, { onFx: lookup, onEffect: lookup }),
+    (handle) => Effect.succeed(Option.fromNullishOr(handle)),
+    Object.is,
+  );
 }
 
 /**

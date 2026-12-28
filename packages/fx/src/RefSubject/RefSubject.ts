@@ -27,6 +27,7 @@ import { mapEffect as fxMapEffect } from "../Fx/combinators/mapEffect.js";
 import { mergeAll as fxMergeAll } from "../Fx/combinators/mergeAll.js";
 import { scanEffect as fxScanEffect } from "../Fx/combinators/scan.js";
 import { skipRepeats } from "../Fx/combinators/skipRepeats.js";
+import { skipRepeatsWith } from "../Fx/combinators/skipRepeatsWith.js";
 import type { Bounds } from "../Fx/combinators/slice.js";
 import { slice as fxSlice } from "../Fx/combinators/slice.js";
 import { unwrap } from "../Fx/combinators/unwrap.js";
@@ -919,6 +920,7 @@ class ComputedImpl<R0, E0, A, E, R, E2, R2, C, E3, R3>
   constructor(
     input: Versioned.Versioned<R0, E0, A, E, R, A, E2, R2>,
     f: (a: A) => Effect.Effect<C, E3, R3>,
+    inputEquivalence?: Equivalence<A>,
   ) {
     super(input, (fx) => fxMapEffect(fx, f) as any, Effect.flatMap(f));
 
@@ -931,7 +933,7 @@ class ComputedImpl<R0, E0, A, E, R, E2, R2, C, E3, R3>
           if (checkIsMultiple(ctx)) {
             return fxFromEffect(input).pipe(
               continueWith(() => input),
-              skipRepeats,
+              inputEquivalence ? skipRepeatsWith(inputEquivalence) : skipRepeats,
               fxMapEffect(f),
             );
           }
@@ -955,6 +957,8 @@ class ComputedImpl<R0, E0, A, E, R, E2, R2, C, E3, R3>
  *
  * Applies the same Effectful projection to current reads and pushed versions, preserving all three
  * Versioned channels without granting writes to the source.
+ * The optional input equivalence compares consecutive observations before projection.
+ * It defaults to structural equality. Current reads still use the source version.
  *
  * ## Ownership and lifetime
  *
@@ -969,8 +973,9 @@ class ComputedImpl<R0, E0, A, E, R, E2, R2, C, E3, R3>
 export function makeComputed<R0, E0, A, E, R, E2, R2, C, E3, R3>(
   input: Versioned.Versioned<R0, E0, A, E, R, A, E2, R2>,
   f: (a: A) => Effect.Effect<C, E3, R3>,
+  inputEquivalence?: Equivalence<A>,
 ): Computed<C, E0 | E | E2 | E3, R0 | R2 | R3 | Exclude<R, Scope.Scope>> {
-  return new ComputedImpl(input, f);
+  return new ComputedImpl(input, f, inputEquivalence);
 }
 
 /**
