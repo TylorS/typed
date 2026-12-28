@@ -337,6 +337,12 @@ declare const externalSplitter: RefSubject.RefSubject<UI.WindowSplitter.State, "
 expectTypeOf(
   UI.WindowSplitter.WindowSplitter({ state: externalSplitter, primaryPaneId: "pane", ref }, host),
 ).toEqualTypeOf<Rendered<"resize" | "ref-error", "layout" | "ref-service">>();
+declare const externalForm: Form.FormState<{ name: string }, "edit", "profile">;
+// @ts-expect-error The field type comes from the supplied state.
+void Form.setValue(externalForm, "name", 42);
+expectTypeOf(Form.TextInput({ state: externalForm, name: "name" }, host)).toEqualTypeOf<
+  Rendered<"edit" | Schema.SchemaError, "profile">
+>();
 declare const externalMenu: RefSubject.RefSubject<UI.Menu.State, "menu", "popup">;
 expectTypeOf(
   UI.Menu.SubmenuTrigger({ state: menu, submenu: externalMenu, id, content }, host),

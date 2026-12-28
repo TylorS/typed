@@ -26,6 +26,7 @@ import {
   type RenderEvent,
   type RenderTemplate,
 } from "@typed/template";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -127,23 +128,30 @@ export interface InitialState<Values extends object> {
 }
 
 /**
- * Hydrated RefSubject carrying form state plus runtime schema metadata.
+ * Writable form state with runtime schema metadata and optional hydration.
  *
  * @remarks
  * State is serializable across SSR while codecs and field validators stay as
  * runtime capabilities. This keeps validation type-safe without trying to
  * serialize executable schemas.
  *
- * The surrounding Effect Scope owns the hydrated RefSubject and its subscribers.
- * On the server, serializable state is emitted for hydration; on the client it
- * must be restored before mounted controls begin producing updates.
+ * The form borrows its state. makeState supplies hydration and the field metadata.
+ * Externally owned refs need the same id, codec and fields for validation and ARIA linkage.
  * @since 1.0.0
  * @category State models
  */
-export type FormState<Values extends object> = RefSubject.HydratedRefSubject<
-  State<Values>,
-  Schema.SchemaError
-> & {
+export type FormState<
+  Values extends object,
+  E = Schema.SchemaError,
+  R = never,
+> = RefSubject.RefSubject<State<Values>, E, R> & FormMetadata<Values>;
+
+type StateRef = RefSubject.Any<State<any>>;
+type ValuesOf<T extends StateRef> = RefSubject.Value<T>["values"];
+
+type FormInput<Values extends object> = RefSubject.Any<State<Values>> & FormMetadata<Values>;
+
+interface FormMetadata<Values extends object> {
   /**
    * Runtime identity used to scope field/error relationships. Pass an id for deterministic SSR.
    */
@@ -156,7 +164,7 @@ export type FormState<Values extends object> = RefSubject.HydratedRefSubject<
    * Runtime field codecs used for field-level validation.
    */
   readonly fields: Readonly<Record<keyof Values & string, Schema.Codec<any, any>>>;
-};
+}
 
 let nextFormId = 0;
 
@@ -175,7 +183,7 @@ export interface FormService<Values extends object> {
   /**
    * Form state visible to bound descendants.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
 }
 
 /**
@@ -357,7 +365,7 @@ export interface InputOptions<
   /**
    * Renderer-independent form state to read and update.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
   /**
    * Type-compatible field name.
    */
@@ -396,11 +404,11 @@ export type NumberInputOptions<Values extends object> = InputOptions<Values, num
  */
 export type DateInputOptions<Values extends object> = InputOptions<Values, Date>;
 
-function setFieldError<Values extends object, Key extends keyof Values & string, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
+function setFieldError<T extends StateRef, Key extends keyof ValuesOf<T> & string>(
+  state: T,
   key: Key,
   error: string | undefined,
-): Effect.Effect<State<Values>, E, R> {
+) {
   return RefSubject.update(state, (current) => {
     const errors = { ...current.errors };
     if (error === undefined) delete errors[key];
@@ -410,50 +418,54 @@ function setFieldError<Values extends object, Key extends keyof Values & string,
 }
 
 function fieldErrorId<Values extends object>(
-  state: FormState<Values>,
+  state: FormMetadata<Values>,
   name: keyof Values & string,
 ): string {
   return `${state.id}-${encodeURIComponent(name)}-error`;
 }
 
-function decodeField<Values extends object, Value>(
-  state: FormState<Values>,
-  name: FieldNameFor<Values, Value>,
+function decodeField<Value, T extends StateRef>(
+  state: T,
+  name: FieldNameFor<ValuesOf<T>, Value>,
   codec: Schema.Codec<Value, string>,
   value: string,
-): Effect.Effect<State<Values>, Schema.SchemaError, never> {
+) {
   return Schema.decodeEffect(codec)(value).pipe(
-    Effect.flatMap((decoded) =>
-      Effect.andThen(updateDecodedValue(state, name, decoded), () =>
-        setFieldError(state, name, undefined),
-      ),
-    ),
-    Effect.catch((error) => setFieldError(state, name, error.message)),
+    Effect.matchEffect({
+      onSuccess: (decoded) =>
+        Effect.andThen(updateDecodedValue(state, name, decoded), () =>
+          setFieldError(state, name, undefined),
+        ),
+      onFailure: (error) => setFieldError(state, name, error.message),
+    }),
   );
 }
 
-function decodeUpdatedField<Values extends object, Key extends keyof Values & string>(
-  state: FormState<Values>,
+function decodeUpdatedField<T extends StateRef, Key extends keyof ValuesOf<T> & string>(
+  state: T,
+  fields: FormMetadata<ValuesOf<T>>["fields"],
   name: Key,
   encoded: unknown,
-): Effect.Effect<State<Values>, Schema.SchemaError> {
-  return Schema.decodeUnknownEffect(state.fields[name])(encoded).pipe(
-    Effect.flatMap((decoded) =>
-      Effect.andThen(updateDecodedValue(state, name, decoded as Values[Key]), () =>
-        setFieldError(state, name, undefined),
-      ),
-    ),
-    Effect.catch((error) => setFieldError(state, name, error.message)),
+) {
+  return Schema.decodeUnknownEffect(fields[name])(encoded).pipe(
+    Effect.matchEffect({
+      onSuccess: (decoded) =>
+        Effect.andThen(updateDecodedValue(state, name, decoded as ValuesOf<T>[Key]), () =>
+          setFieldError(state, name, undefined),
+        ),
+      onFailure: (error) => setFieldError(state, name, error.message),
+    }),
   );
 }
 
-function inputProps<Values extends object, Value>(
-  options: InputOptions<Values, Value>,
+function inputProps<Values extends object, Value, Options extends InputOptions<Values, Value>>(
+  options: Readonly<Options>,
   type: string,
   codec: Schema.Codec<Value, string>,
 ) {
   const parts = maskParts.get(codec);
-  if (parts !== undefined) return maskedInputProps(options, type, codec, parts);
+  if (parts !== undefined)
+    return maskedInputProps<Values, Value, Options>(options, type, codec, parts);
   return () =>
     ({
       type,
@@ -482,13 +494,19 @@ function inputProps<Values extends object, Value>(
     }) as const;
 }
 
-type InputProps<Values extends object, Value> = ReturnType<
-  ReturnType<typeof inputProps<Values, Value>>
->;
+type BoundOptions<Values extends object, Options> = Omit<Options, "state"> & {
+  readonly state: FormState<Values>;
+};
+
+type InputProps<
+  Values extends object,
+  Value,
+  Options extends InputOptions<Values, Value> = BoundOptions<Values, InputOptions<Values, Value>>,
+> = ReturnType<ReturnType<typeof inputProps<Values, Value, Options>>>;
 
 type RenderableComponentOptions<Options> = Pick<
   Options,
-  Extract<keyof Options, "props" | "ref" | "content" | Dom.EventHandlerProperty>
+  Extract<keyof Options, "state" | "form" | "props" | "ref" | "content" | Dom.EventHandlerProperty>
 >;
 
 /**
@@ -672,7 +690,7 @@ function renderInput<
 >(
   options: Options,
   host:
-    | Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value>>, "", Host>
+    | Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value, Options>>, "", Host>
     | undefined,
   type: string,
   defaultCodec: Schema.Codec<Value, string>,
@@ -683,10 +701,16 @@ function renderInput<
 > {
   const codec = options.codec ?? defaultCodec;
   return FxApi.suspend(() =>
-    Dom.renderHost<HTMLInputElement>()<Options, InputProps<Values, Value>, "", HostResult, Host>(
+    Dom.renderHost<HTMLInputElement>()<
+      Options,
+      InputProps<Values, Value, Options>,
+      "",
+      HostResult,
+      Host
+    >(
       options,
       host,
-      inputProps(options, type, codec),
+      inputProps<Values, Value, Options>(options, type, codec),
       "",
       (props) => html`<input ...${props} />`,
     ),
@@ -731,7 +755,11 @@ export type InputComponent<Value> = <
   const Host extends HostResult = never,
 >(
   options: Options & Pick<InputOptions<Values, Value>, "state" | "name">,
-  host?: Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value>>, "", Host>,
+  host?: Dom.HostOverride<
+    Dom.RenderHostProps<Options, InputProps<Values, Value, Options>>,
+    "",
+    Host
+  >,
 ) => Fx<
   RenderEvent,
   Schema.SchemaError | Renderable.Error<RenderableComponentOptions<Options> | Host>,
@@ -745,7 +773,11 @@ function makeInput<Value>(type: string, codec: Schema.Codec<Value, string>): Inp
     const Host extends HostResult = never,
   >(
     options: Options & Pick<InputOptions<Values, Value>, "state" | "name">,
-    host?: Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value>>, "", Host>,
+    host?: Dom.HostOverride<
+      Dom.RenderHostProps<Options, InputProps<Values, Value, Options>>,
+      "",
+      Host
+    >,
   ) {
     return renderInput(options, host, type, codec);
   };
@@ -764,7 +796,8 @@ function makeSchemaBoundInput<Fields extends FormFields, Value>(
     host?: Dom.HostOverride<Dom.RenderHostProps<Options, InputProps<Values, Value>>, "", Host>,
   ) {
     return withCurrentForm<Values>()((state) => {
-      type RenderOptions = Omit<Options, "name"> & InputOptions<Values, Value>;
+      type RenderOptions = Omit<Options, "name"> &
+        BoundOptions<Values, InputOptions<Values, Value>>;
       const inputOptions = { ...options, state } as unknown as RenderOptions;
       const fieldCodec = formCodec.fields[options.name] as unknown as Schema.Codec<Value, string>;
       return renderInput<Values, Value, RenderOptions, Host>(
@@ -997,25 +1030,20 @@ export function decodeFormData<Values extends object, Codec extends Schema.Codec
  * @since 1.0.0
  * @category Validation
  */
-export function validate<Values extends object>(state: FormState<Values>) {
+export function validate<T extends FormInput<any>>(
+  state: T,
+): Effect.Effect<ValuesOf<T>, Effect.Error<T> | Schema.SchemaError, Effect.Services<T>> {
   return Effect.flatMap(state, (current) =>
-    Schema.decodeUnknownEffect(Schema.toType(state.codec))(current.values),
-  ).pipe(
-    Effect.flatMap((values) =>
-      Effect.as(
-        RefSubject.update(state, (current) => ({
-          ...current,
-          values,
-          errors: {},
+    Schema.decodeUnknownEffect(Schema.toType(state.codec))(current.values).pipe(
+      Effect.tapError((error) =>
+        RefSubject.update(state, (latest) => ({
+          ...latest,
+          errors: formErrors(latest.values, latest.errors, error.message),
         })),
-        values,
       ),
-    ),
-    Effect.catch((error) =>
-      RefSubject.update(state, (current) => ({
-        ...current,
-        errors: formErrors(current.values, current.errors, error.message),
-      })).pipe(Effect.andThen(Effect.fail(error))),
+      Effect.tap((values) =>
+        RefSubject.update(state, (latest) => ({ ...latest, values, errors: {} })),
+      ),
     ),
   );
 }
@@ -1149,12 +1177,17 @@ export function mask<const Parts extends ReadonlyArray<MaskPart>>(
   return codec;
 }
 
-function maskedInputProps<Values extends object, Value>(
-  options: InputOptions<Values, Value>,
+function maskedInputProps<
+  Values extends object,
+  Value,
+  Options extends InputOptions<Values, Value>,
+>(
+  options: Readonly<Options>,
   type: string,
   codec: Schema.Codec<Value, string>,
   parts: ReadonlyArray<MaskPart>,
 ) {
+  const ref = options.state;
   return () => {
     let draft: string | undefined;
     let lastValue: unknown;
@@ -1170,7 +1203,7 @@ function maskedInputProps<Values extends object, Value>(
 
     const commit = Effect.fn(function* (element: HTMLInputElement) {
       const revision = ++editRevision;
-      const snapshot = yield* options.state;
+      const snapshot = yield* ref;
       pending = snapshot;
       input = element;
       const formatted = format?.(element.value, element.selectionStart ?? element.value.length);
@@ -1184,26 +1217,26 @@ function maskedInputProps<Values extends object, Value>(
           onSuccess: Effect.fn(function* (decoded) {
             if (
               revision !== editRevision ||
-              (yield* options.state).values[options.name] !== snapshot.values[options.name]
+              (yield* ref).values[options.name] !== snapshot.values[options.name]
             )
               return;
             pending = undefined;
             lastValue = decoded;
             invalidDraft = false;
             element.setCustomValidity("");
-            yield* updateDecodedValue(options.state, options.name, decoded);
-            yield* setFieldError(options.state, options.name, undefined);
+            yield* updateDecodedValue(ref, options.name, decoded);
+            yield* setFieldError(ref, options.name, undefined);
           }),
           onFailure: Effect.fn(function* () {
             if (
               revision !== editRevision ||
-              (yield* options.state).values[options.name] !== snapshot.values[options.name]
+              (yield* ref).values[options.name] !== snapshot.values[options.name]
             )
               return;
             pending = undefined;
             invalidDraft = true;
             element.setCustomValidity(message);
-            yield* setFieldError(options.state, options.name, message);
+            yield* setFieldError(ref, options.name, message);
           }),
         }),
       );
@@ -1212,20 +1245,27 @@ function maskedInputProps<Values extends object, Value>(
     return {
       type,
       name: options.name,
-      "aria-describedby": RefSubject.map(options.state, (state) =>
+      "aria-describedby": RefSubject.map(ref, (state) =>
         state.errors[options.name] === undefined
           ? undefined
           : fieldErrorId(options.state, options.name),
       ),
-      "aria-invalid": RefSubject.map(options.state, (state) =>
+      "aria-invalid": RefSubject.map(ref, (state) =>
         state.errors[options.name] === undefined ? undefined : true,
       ),
-      ".value": Effect.flatMap(options.state, (state) =>
-        Schema.encodeUnknownEffect(codec)(state.values[options.name]),
-      ),
-      ref: Effect.fn(function* (element: HTMLInputElement) {
+      ".value": Effect.gen(function* () {
+        const state = yield* ref;
+        return yield* Schema.encodeUnknownEffect(codec)(state.values[options.name]);
+      }),
+      ref: Effect.fn(function* (
+        element: HTMLInputElement,
+      ): Effect.fn.Return<
+        void,
+        Effect.Error<Options["state"]>,
+        Effect.Services<Options["state"]> | Scope.Scope
+      > {
         input = element;
-        const initial = yield* options.state;
+        const initial = yield* ref;
         lastValue = initial.values[options.name];
         const resetInput = Effect.gen(function* () {
           const revision = ++editRevision;
@@ -1233,18 +1273,18 @@ function maskedInputProps<Values extends object, Value>(
           draft = undefined;
           invalidDraft = false;
           composing = false;
-          const value = (yield* options.state).values[options.name];
+          const value = (yield* ref).values[options.name];
           lastValue = value;
           element.setCustomValidity("");
           const encoded = yield* Schema.encodeUnknownEffect(codec)(value);
-          if (revision === editRevision && (yield* options.state).values[options.name] === value) {
+          if (revision === editRevision && (yield* ref).values[options.name] === value) {
             element.value = encoded;
           }
         });
-        let resets = maskedInputResets.get(options.state);
+        let resets = maskedInputResets.get(ref);
         if (resets === undefined) {
           resets = { signal: Subject.unsafeMake<void>(), users: 0 };
-          maskedInputResets.set(options.state, resets);
+          maskedInputResets.set(ref, resets);
         }
         const resetSignal = resets;
         resetSignal.users++;
@@ -1252,14 +1292,14 @@ function maskedInputProps<Values extends object, Value>(
           yield* Effect.scope,
           Effect.suspend(() => {
             if (--resetSignal.users > 0) return Effect.void;
-            maskedInputResets.delete(options.state);
+            maskedInputResets.delete(ref);
             return resetSignal.signal.interrupt;
           }),
         );
         yield* Effect.forkScoped(FxApi.observe(resetSignal.signal, () => resetInput));
         yield* Effect.forkScoped(
           FxApi.observe(
-            options.state,
+            ref,
             Effect.fn(function* (state) {
               if (
                 pending !== undefined &&
@@ -1286,7 +1326,7 @@ function maskedInputProps<Values extends object, Value>(
               const encoded = yield* Schema.encodeUnknownEffect(codec)(value);
               if (
                 revision === editRevision &&
-                (yield* options.state).values[options.name] === value &&
+                (yield* ref).values[options.name] === value &&
                 element.value !== encoded
               ) {
                 element.value = encoded;
@@ -1534,7 +1574,7 @@ export function MaskedInput<
 >(
   options: Options & Pick<MaskedInputOptions<Values, Parts>, "state" | "name" | "mask">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Omit<Options, "mask">, InputProps<Values, MaskValue<Parts>>>,
+    Dom.RenderHostProps<Omit<Options, "mask">, InputProps<Values, MaskValue<Parts>, Options>>,
     "",
     Host
   >,
@@ -1546,7 +1586,12 @@ export function MaskedInput<
   | RenderTemplate
 > {
   const { mask, ...inputOptions } = options;
-  return renderInput(inputOptions, host, "text", mask);
+  return renderInput<Values, MaskValue<Parts>, Omit<Options, "mask">, Host>(
+    inputOptions,
+    host,
+    "text",
+    mask,
+  );
 }
 
 /**
@@ -1561,14 +1606,16 @@ export interface CheckboxOptions<Values extends object> extends Dom.HostOptions<
   /**
    * Renderer-independent state read and updated by the checkbox.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
   /**
    * Boolean field controlled by the checkbox.
    */
   readonly name: BooleanFieldName<Values>;
 }
 
-function checkboxProps<Values extends object>(options: CheckboxOptions<Values>) {
+function checkboxProps<Values extends object, Options extends CheckboxOptions<Values>>(
+  options: Readonly<Options>,
+) {
   const checked = RefSubject.map(options.state, (state) => state.values[options.name] === true);
   return () =>
     ({
@@ -1588,6 +1635,7 @@ function checkboxProps<Values extends object>(options: CheckboxOptions<Values>) 
         Effect.fn((event: Event) =>
           decodeUpdatedField(
             options.state,
+            options.state.fields,
             options.name,
             Dom.currentTarget<HTMLInputElement>(event).checked,
           ),
@@ -1596,7 +1644,10 @@ function checkboxProps<Values extends object>(options: CheckboxOptions<Values>) 
     }) as const;
 }
 
-type CheckboxProps<Values extends object> = ReturnType<ReturnType<typeof checkboxProps<Values>>>;
+type CheckboxProps<
+  Values extends object,
+  Options extends CheckboxOptions<Values> = BoundOptions<Values, CheckboxOptions<Values>>,
+> = ReturnType<ReturnType<typeof checkboxProps<Values, Options>>>;
 
 /**
  * Binds a native checkbox to a boolean form field.
@@ -1614,12 +1665,18 @@ export function Checkbox<
   const Host extends HostResult = never,
 >(
   options: Options & Pick<CheckboxOptions<Values>, "state" | "name">,
-  host?: Dom.HostOverride<Dom.RenderHostProps<Options, CheckboxProps<Values>>, "", Host>,
+  host?: Dom.HostOverride<Dom.RenderHostProps<Options, CheckboxProps<Values, Options>>, "", Host>,
 ) {
-  return Dom.renderHost<HTMLInputElement>()<Options, CheckboxProps<Values>, "", HostResult, Host>(
+  return Dom.renderHost<HTMLInputElement>()<
+    Options,
+    CheckboxProps<Values, Options>,
+    "",
+    HostResult,
+    Host
+  >(
     options,
     host,
-    checkboxProps(options),
+    checkboxProps<Values, Options>(options),
     "",
     (props) => html`<input ...${props} />`,
   );
@@ -1637,7 +1694,7 @@ export interface SelectOptions<Values extends object> extends Dom.HostOptions<HT
   /**
    * Renderer-independent state read and updated by the select.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
   /**
    * String field controlled by the select.
    */
@@ -1648,7 +1705,9 @@ export interface SelectOptions<Values extends object> extends Dom.HostOptions<HT
   readonly content: Renderable.Any;
 }
 
-function selectProps<Values extends object>(options: SelectOptions<Values>) {
+function selectProps<Values extends object, Options extends SelectOptions<Values>>(
+  options: Readonly<Options>,
+) {
   return () =>
     ({
       name: options.name,
@@ -1665,6 +1724,7 @@ function selectProps<Values extends object>(options: SelectOptions<Values>) {
         Effect.fn((event: Event) =>
           decodeUpdatedField(
             options.state,
+            options.state.fields,
             options.name,
             Dom.currentTarget<HTMLSelectElement>(event).value,
           ),
@@ -1673,7 +1733,10 @@ function selectProps<Values extends object>(options: SelectOptions<Values>) {
     }) as const;
 }
 
-type SelectProps<Values extends object> = ReturnType<ReturnType<typeof selectProps<Values>>>;
+type SelectProps<
+  Values extends object,
+  Options extends SelectOptions<Values> = BoundOptions<Values, SelectOptions<Values>>,
+> = ReturnType<ReturnType<typeof selectProps<Values, Options>>>;
 
 /**
  * Binds a native select element to a string form field.
@@ -1691,21 +1754,21 @@ export function Select<
 >(
   options: Options & Pick<SelectOptions<Values>, "state" | "name" | "content">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, SelectProps<Values>>,
+    Dom.RenderHostProps<Options, SelectProps<Values, Options>>,
     Options["content"],
     Host
   >,
 ) {
   return Dom.renderHost<HTMLSelectElement>()<
     Options,
-    SelectProps<Values>,
+    SelectProps<Values, Options>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    selectProps(options),
+    selectProps<Values, Options>(options),
     options.content,
     (props, content) =>
       html`<select ...${props}>
@@ -1833,7 +1896,7 @@ export interface ErrorOptions<Values extends object> extends Dom.HostOptions<HTM
   /**
    * Renderer-independent state supplying validation errors.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
   /**
    * Field whose current message is rendered.
    */
@@ -1847,7 +1910,11 @@ function errorProps<Values extends object>(options: ErrorOptions<Values>) {
       role: "alert",
     }) as const;
 }
-type ErrorContent = RefSubject.Computed<string, Schema.SchemaError>;
+type ErrorContent<Input = FormState<object>> = RefSubject.Computed<
+  string,
+  Effect.Error<Input>,
+  Effect.Services<Input>
+>;
 type ErrorProps<Values extends object> = ReturnType<ReturnType<typeof errorProps<Values>>>;
 /**
  * Renders the named field message with a generated ID and alert role.
@@ -1865,7 +1932,11 @@ export function Error<
   const Host extends HostResult = never,
 >(
   options: Options & Pick<ErrorOptions<Values>, "state" | "name">,
-  host?: Dom.HostOverride<Dom.RenderHostProps<Options, ErrorProps<Values>>, ErrorContent, Host>,
+  host?: Dom.HostOverride<
+    Dom.RenderHostProps<Options, ErrorProps<Values>>,
+    ErrorContent<Options["state"]>,
+    Host
+  >,
 ) {
   const content = RefSubject.map(options.state, (state) => state.errors[options.name] ?? "");
   return Dom.renderHost<HTMLDivElement>()<
@@ -1940,13 +2011,15 @@ export interface ResetOptions<Values extends object> extends Dom.HostOptions<HTM
   /**
    * Renderer-independent state restored on activation.
    */
-  readonly state: FormState<Values>;
+  readonly state: RefSubject.Any<State<Values>>;
   /**
    * Reset button label/content.
    */
   readonly content: Renderable.Any;
 }
-function resetProps<Values extends object>(options: ResetOptions<Values>) {
+function resetProps<Values extends object, Options extends ResetOptions<Values>>(
+  options: Readonly<Options>,
+) {
   return () =>
     ({
       type: "reset",
@@ -1955,7 +2028,10 @@ function resetProps<Values extends object>(options: ResetOptions<Values>) {
       ),
     }) as const;
 }
-type ResetProps<Values extends object> = ReturnType<ReturnType<typeof resetProps<Values>>>;
+type ResetProps<
+  Values extends object,
+  Options extends ResetOptions<Values> = BoundOptions<Values, ResetOptions<Values>>,
+> = ReturnType<ReturnType<typeof resetProps<Values, Options>>>;
 /**
  * Renders a native reset button that restores Typed form defaults.
  * @remarks
@@ -1972,21 +2048,21 @@ export function Reset<
 >(
   options: Options & Pick<ResetOptions<Values>, "state" | "content">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, ResetProps<Values>>,
+    Dom.RenderHostProps<Options, ResetProps<Values, Options>>,
     Options["content"],
     Host
   >,
 ) {
   return Dom.renderHost<HTMLButtonElement>()<
     Options,
-    ResetProps<Values>,
+    ResetProps<Values, Options>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    resetProps(options),
+    resetProps<Values, Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -2060,7 +2136,7 @@ export interface PushOptions<
   /**
    * Renderer-independent state updated on activation.
    */
-  readonly state: FormState<Values>;
+  readonly state: RefSubject.Any<State<Values>>;
   /**
    * Array-valued field to append to.
    */
@@ -2074,18 +2150,22 @@ export interface PushOptions<
    */
   readonly content: Renderable.Any;
 }
-function pushProps<Values extends object, Name extends ArrayFieldName<Values>>(
-  options: PushOptions<Values, Name>,
-) {
+function pushProps<
+  Values extends object,
+  Name extends ArrayFieldName<Values>,
+  Options extends PushOptions<Values, Name>,
+>(options: Readonly<Options>) {
   return () =>
     ({
       type: "button",
       onclick: pushValue(options.state, options.name, options.value),
     }) as const;
 }
-type PushProps<Values extends object, Name extends ArrayFieldName<Values>> = ReturnType<
-  ReturnType<typeof pushProps<Values, Name>>
->;
+type PushProps<
+  Values extends object,
+  Name extends ArrayFieldName<Values>,
+  Options extends PushOptions<Values, Name> = BoundOptions<Values, PushOptions<Values, Name>>,
+> = ReturnType<ReturnType<typeof pushProps<Values, Name, Options>>>;
 /**
  * Renders a button that appends one item to an array field.
  * @remarks
@@ -2102,21 +2182,21 @@ export function Push<
 >(
   options: Options & Pick<PushOptions<Values, Name>, "state" | "name" | "value">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, PushProps<Values, Name>>,
+    Dom.RenderHostProps<Options, PushProps<Values, Name, Options>>,
     Options["content"],
     Host
   >,
 ) {
   return Dom.renderHost<HTMLButtonElement>()<
     Options,
-    PushProps<Values, Name>,
+    PushProps<Values, Name, Options>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    pushProps(options),
+    pushProps<Values, Name, Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -2137,7 +2217,7 @@ export interface RemoveOptions<
   /**
    * Renderer-independent state updated on activation.
    */
-  readonly state: FormState<Values>;
+  readonly state: RefSubject.Any<State<Values>>;
   /**
    * Array-valued field to remove from.
    */
@@ -2151,18 +2231,22 @@ export interface RemoveOptions<
    */
   readonly content: Renderable.Any;
 }
-function removeProps<Values extends object, Name extends ArrayFieldName<Values>>(
-  options: RemoveOptions<Values, Name>,
-) {
+function removeProps<
+  Values extends object,
+  Name extends ArrayFieldName<Values>,
+  Options extends RemoveOptions<Values, Name>,
+>(options: Readonly<Options>) {
   return () =>
     ({
       type: "button",
       onclick: removeValue(options.state, options.name, options.index),
     }) as const;
 }
-type RemoveProps<Values extends object, Name extends ArrayFieldName<Values>> = ReturnType<
-  ReturnType<typeof removeProps<Values, Name>>
->;
+type RemoveProps<
+  Values extends object,
+  Name extends ArrayFieldName<Values>,
+  Options extends RemoveOptions<Values, Name> = BoundOptions<Values, RemoveOptions<Values, Name>>,
+> = ReturnType<ReturnType<typeof removeProps<Values, Name, Options>>>;
 /**
  * Renders a button that removes one array item by index.
  * @remarks
@@ -2179,21 +2263,21 @@ export function Remove<
 >(
   options: Options & Pick<RemoveOptions<Values, Name>, "state" | "name">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, RemoveProps<Values, Name>>,
+    Dom.RenderHostProps<Options, RemoveProps<Values, Name, Options>>,
     Options["content"],
     Host
   >,
 ) {
   return Dom.renderHost<HTMLButtonElement>()<
     Options,
-    RemoveProps<Values, Name>,
+    RemoveProps<Values, Name, Options>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    removeProps(options),
+    removeProps<Values, Name, Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -2208,19 +2292,19 @@ export function Remove<
  * @since 1.0.0
  * @category State transitions
  */
-export function setValue<Values extends object, Key extends keyof Values & string, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
+export function setValue<T extends StateRef, Key extends keyof ValuesOf<T> & string>(
+  state: T,
   key: Key,
-  value: Values[Key],
-): Effect.Effect<State<Values>, E, R> {
+  value: ValuesOf<T>[Key],
+) {
   return updateDecodedValue(state, key, value);
 }
 
-function updateDecodedValue<Values extends object, Key extends keyof Values & string, Value, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
+function updateDecodedValue<T extends StateRef, Key extends keyof ValuesOf<T> & string, Value>(
+  state: T,
   key: Key,
   value: Value,
-): Effect.Effect<State<Values>, E, R> {
+) {
   return RefSubject.update(state, (current) => ({
     ...current,
     values: updateRecord(current.values, key, value),
@@ -2249,9 +2333,7 @@ function updateRecord<Values extends object, Key extends keyof Values & string, 
  * @since 1.0.0
  * @category State transitions
  */
-export function reset<Values extends object, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
-): Effect.Effect<State<Values>, E, R> {
+export function reset<T extends StateRef>(state: T) {
   return RefSubject.update(state, (current) => ({
     ...current,
     values: current.defaultValues,
@@ -2288,13 +2370,13 @@ export type ArrayFieldValue<Values extends object, Name extends ArrayFieldName<V
  * @since 1.0.0
  * @category State transitions
  */
-export function pushValue<Values extends object, Name extends ArrayFieldName<Values>, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
+export function pushValue<T extends StateRef, Name extends ArrayFieldName<ValuesOf<T>>>(
+  state: T,
   name: Name,
-  value: ArrayFieldValue<Values, Name>,
-): Effect.Effect<State<Values>, E, R> {
+  value: ArrayFieldValue<ValuesOf<T>, Name>,
+) {
   return RefSubject.update(state, (current) => {
-    const previous = Reflect.get(current.values, name);
+    const previous: unknown = current.values[name];
     const values = Array.isArray(previous) ? [...previous, value] : [value];
     return {
       ...current,
@@ -2312,13 +2394,13 @@ export function pushValue<Values extends object, Name extends ArrayFieldName<Val
  * @since 1.0.0
  * @category State transitions
  */
-export function removeValue<Values extends object, Name extends ArrayFieldName<Values>, E, R>(
-  state: RefSubject.RefSubject<State<Values>, E, R>,
+export function removeValue<T extends StateRef, Name extends ArrayFieldName<ValuesOf<T>>>(
+  state: T,
   name: Name,
   index: number,
-): Effect.Effect<State<Values>, E, R> {
+) {
   return RefSubject.update(state, (current) => {
-    const previous = Reflect.get(current.values, name);
+    const previous: unknown = current.values[name];
     const values = Array.isArray(previous)
       ? previous.filter((_, currentIndex) => currentIndex !== index)
       : [];
@@ -2347,7 +2429,7 @@ export type ValidSubmitHandler<Values extends object, E = never, R = never> = (
  * Options for the state-explicit form root.
  * @remarks
  * The form supplies native submit/reset behavior and Effect context while its
- * data remains in a standalone hydrated RefSubject.
+ * data remains in the supplied RefSubject.
  * The root Scope owns DOM handlers/content and provides `CurrentForm` to descendants.
  * It borrows `state`; submission Effects are finalized before `submitting` is cleared.
  * @since 1.0.0
@@ -2359,9 +2441,9 @@ export interface FormOptions<
   R = never,
 > extends Dom.HostOptions<HTMLFormElement> {
   /**
-   * Hydrated renderer-independent state owned outside the form renderer.
+   * Renderer-independent state owned outside the form renderer.
    */
-  readonly state: FormState<Values>;
+  readonly state: FormInput<Values>;
   /**
    * Controls and other renderable form content.
    */
@@ -2371,19 +2453,22 @@ export interface FormOptions<
    */
   readonly onValidSubmit?: ValidSubmitHandler<Values, E, R>;
 }
-function formProps<Values extends object, E, R>(options: FormOptions<Values, E, R>) {
+function formProps<Values extends object, E, R, Options extends FormOptions<Values, E, R>>(
+  options: Readonly<Options>,
+) {
   const setSubmitting = Effect.fn((submitting: boolean) =>
     RefSubject.update(options.state, (current) => ({ ...current, submitting })),
   );
   return () =>
     ({
-      ref: options.state,
+      ref: hydrationRef(options),
       onsubmit: EventHandler.make(
         Effect.fn((event: SubmitEvent) =>
           Effect.andThen(
             setSubmitting(true),
             Effect.matchEffect(validate(options.state), {
-              onFailure: Effect.fn(() => Effect.void),
+              onFailure: (error) =>
+                Schema.isSchemaError(error) ? Effect.void : Effect.fail(error),
               onSuccess: Effect.fn((values) => {
                 const result = options.onValidSubmit?.(values, event);
                 return Effect.isEffect(result) ? result : Effect.void;
@@ -2400,9 +2485,12 @@ function formProps<Values extends object, E, R>(options: FormOptions<Values, E, 
       ),
     }) as const;
 }
-type FormProps<Values extends object, E, R> = ReturnType<
-  ReturnType<typeof formProps<Values, E, R>>
->;
+type FormProps<
+  Values extends object,
+  E,
+  R,
+  Options extends FormOptions<Values, E, R> = BoundOptions<Values, FormOptions<Values, E, R>>,
+> = ReturnType<ReturnType<typeof formProps<Values, E, R, Options>>>;
 /**
  * Renders a native form and provides its state to bound descendants.
  *
@@ -2440,21 +2528,21 @@ export function Form<
 >(
   options: Options & Pick<FormOptions<Values, E, R>, "state" | "content" | "onValidSubmit">,
   host?: Dom.HostOverride<
-    Dom.RenderHostProps<Options, FormProps<Values, E, R>>,
+    Dom.RenderHostProps<Options, FormProps<Values, E, R, Options>>,
     Options["content"],
     Host
   >,
 ): SchemaBoundRootResult<Options, Host> {
   const rendered = Dom.renderHost<HTMLFormElement>()<
     Options,
-    FormProps<Values, E, R>,
+    FormProps<Values, E, R, Options>,
     Options["content"],
     HostResult,
     Host
   >(
     options,
     host,
-    formProps<Values, E, R>(options),
+    formProps<Values, E, R, Options>(options),
     options.content,
     (props, content) => html`<form ...${props}>${content}</form>`,
   ) as SchemaBoundComponentResult<Options, Host>;
@@ -2477,9 +2565,9 @@ export interface BoundFormOptions<
   R = never,
 > extends Dom.HostOptions<HTMLFormElement> {
   /**
-   * State previously created by the bound API's `state` constructor.
+   * Writable state with the form ID, codec and field metadata.
    */
-  readonly form: FormState<Values>;
+  readonly form: FormInput<Values>;
   /**
    * Schema-bound controls and other renderable form content.
    */
@@ -2800,7 +2888,7 @@ export interface SchemaBoundForm<Fields extends FormFields> {
   readonly state: (
     values: Schema.Struct.Type<Fields>,
     options?: SchemaBoundStateOptions<Schema.Struct.Type<Fields>>,
-  ) => Effect.Effect<FormState<Schema.Struct.Type<Fields>>, Schema.SchemaError, Scope.Scope>;
+  ) => ReturnType<typeof makeState<Fields>>;
   /**
    * Native form root that provides the current state to bound descendants.
    */
@@ -2982,7 +3070,7 @@ export function make<const Fields extends FormFields>(
     const { form, ...rootOptions } = options;
     return Form(
       { ...rootOptions, state: form } as Omit<Options, "form"> & {
-        readonly state: FormState<Values>;
+        readonly state: FormInput<Values>;
       },
       host as never,
     );

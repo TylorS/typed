@@ -14,7 +14,7 @@ type Assert<T extends true> = T;
 
 type RenderableInputOptions<Options> = Pick<
   Options,
-  Extract<keyof Options, "props" | "ref" | "content" | Dom.EventHandlerProperty>
+  Extract<keyof Options, "state" | "form" | "props" | "ref" | "content" | Dom.EventHandlerProperty>
 >;
 
 type ExpectedInput<Value> = <

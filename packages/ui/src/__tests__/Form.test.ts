@@ -20,6 +20,39 @@ describe("typed/ui/Form", () => {
       assert.strictEqual(Exit.isFailure(result), true);
     }).pipe(Effect.runPromise));
 
+  it("validates and renders ordinary form state with its field metadata", () =>
+    Effect.gen(function* () {
+      const codec = Schema.Struct({ email: Schema.String });
+      const values = { email: "ordinary" };
+      const state = Object.assign(
+        yield* RefSubject.make<Form.State<typeof values>>({
+          values,
+          defaultValues: values,
+          errors: {},
+          meta: {},
+          submitting: false,
+        }),
+        { codec, fields: codec.fields, id: "profile" },
+      );
+      assert.deepEqual(yield* Form.validate(state), values);
+      yield* RefSubject.update(state, (current) => ({
+        ...current,
+        errors: { email: "Invalid address" },
+      }));
+      const markup = yield* renderToHtmlString(
+        Form.Form({
+          state,
+          content: [
+            Form.EmailInput({ state, name: "email" }),
+            Form.Error({ state, name: "email" }),
+          ],
+        }),
+      );
+      assert.include(markup, 'aria-describedby="profile-email-error"');
+      assert.include(markup, "Invalid address");
+      assert.notInclude(markup, "data-typed-refsubject");
+    }).pipe(Effect.provide(HtmlRenderTemplate), Effect.scoped, Effect.runPromise));
+
   it("owns hydration on a native form host", () =>
     Effect.gen(function* () {
       const state = yield* Form.makeState(Schema.Struct({ email: Schema.String }), {
