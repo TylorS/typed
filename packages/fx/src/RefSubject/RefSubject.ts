@@ -651,6 +651,22 @@ export interface RefSubject<A, E = never, R = never>
 }
 
 /**
+ * A writable subject for A with any error and service requirements.
+ *
+ * @since 2.0.0
+ * @category Type utilities
+ */
+export type Any<A = any> = RefSubject.Any<A>;
+
+/**
+ * The value accepted by a writable ref, including when the ref is a generic parameter.
+ *
+ * @since 2.0.0
+ * @category Type utilities
+ */
+export type Value<T extends Any> = Parameters<T["onSuccess"]>[0];
+
+/**
  * Type utilities and service contracts for RefSubject values.
  *
  * @remarks
@@ -675,8 +691,8 @@ export declare namespace RefSubject {
    * @remarks
    * ## Why
    *
-   * Gives generic utilities one structural supertype for writable RefSubject values while leaving
-   * concrete value, error, and service channels available to conditional types.
+   * Accepts writable subjects for a given value type while leaving the error and service
+   * channels available to inference. Omit the type argument to accept any value type.
    *
    * ## Ownership and lifetime
    *
@@ -686,11 +702,17 @@ export declare namespace RefSubject {
    * @since 1.18.0
    * @category Type utilities
    */
-  export type Any =
-    | RefSubject<any, any, any>
-    | RefSubject<any, any>
-    | RefSubject<any, never, any>
-    | RefSubject<any>;
+  export interface Any<A = any>
+    extends Omit<RefSubject<A, any, any> | RefSubject<A, never, any>, typeof Symbol.iterator> {
+    // Keep the Effect contract for structural inference. For yield*, TypeScript uses the
+    // last signature, which reads both channels from the concrete ref.
+    [Symbol.iterator](): Effect.EffectIterator<Effect.Effect<A, any, any>>;
+    [Symbol.iterator](): Iterator<A, this>;
+  }
+
+  // Defer the channel lookup until the iterator's receiver is known.
+  interface Iterator<A, Self>
+    extends Effect.EffectIterator<Effect.Effect<A, Effect.Error<Self>, Effect.Services<Self>>> {}
 
   /**
    * Defines the service state contract.
@@ -1966,7 +1988,10 @@ function sendEvent<A, E, R, R2>(
  */
 export const set: {
   <A>(value: A): <E, R>(ref: RefSubject<A, E, R>) => Effect.Effect<A, E, R>;
-  <A, E, R>(ref: RefSubject<A, E, R>, a: A): Effect.Effect<A, E, R>;
+  <T extends Any>(
+    ref: T,
+    a: Value<T>,
+  ): Effect.Effect<Value<T>, Effect.Error<T>, Effect.Services<T>>;
 } = dual(2, function set<A, E, R>(ref: RefSubject<A, E, R>, a: A): Effect.Effect<A, E, R> {
   return ref.updates((ref) => ref.set(a));
 });
@@ -2010,6 +2035,9 @@ export const set: {
  * @since 1.0.0
  * @category State updates
  */
+export function reset<T extends Any>(
+  ref: T,
+): Effect.Effect<Option.Option<Value<T>>, Effect.Error<T>, Effect.Services<T>>;
 export function reset<A, E, R>(ref: RefSubject<A, E, R>): Effect.Effect<Option.Option<A>, E, R> {
   return ref.updates((ref) => ref.delete);
 }
@@ -2083,10 +2111,10 @@ export const updateEffect: {
   <A, E2, R2>(
     f: (value: A) => Effect.Effect<A, E2, R2>,
   ): <E, R>(ref: RefSubject<A, E, R>) => Effect.Effect<A, E | E2, R | R2>;
-  <A, E, R, E2, R2>(
-    ref: RefSubject<A, E, R>,
-    f: (value: A) => Effect.Effect<A, E2, R2>,
-  ): Effect.Effect<A, E | E2, R | R2>;
+  <T extends Any, E2, R2>(
+    ref: T,
+    f: (value: Value<T>) => Effect.Effect<Value<T>, E2, R2>,
+  ): Effect.Effect<Value<T>, Effect.Error<T> | E2, Effect.Services<T> | R2>;
 } = dual(2, function updateEffect<
   A,
   E,
@@ -2145,7 +2173,10 @@ export const updateEffect: {
  */
 export const update: {
   <A>(f: (value: A) => A): <E, R>(ref: RefSubject<A, E, R>) => Effect.Effect<A, E, R>;
-  <A, E, R>(ref: RefSubject<A, E, R>, f: (value: A) => A): Effect.Effect<A, E, R>;
+  <T extends Any>(
+    ref: T,
+    f: (value: Value<T>) => Value<T>,
+  ): Effect.Effect<Value<T>, Effect.Error<T>, Effect.Services<T>>;
 } = dual(2, function update<A, E, R>(ref: RefSubject<A, E, R>, f: (value: A) => A) {
   return updateEffect(ref, (value) => Effect.succeed(f(value)));
 });
@@ -2191,10 +2222,10 @@ export const modifyEffect: {
   <A, B, E2, R2>(
     f: (value: A) => Effect.Effect<readonly [B, A], E2, R2>,
   ): <E, R>(ref: RefSubject<A, E, R>) => Effect.Effect<B, E | E2, R | R2>;
-  <A, E, R, B, E2, R2>(
-    ref: RefSubject<A, E, R>,
-    f: (value: A) => Effect.Effect<readonly [B, A], E2, R2>,
-  ): Effect.Effect<B, E | E2, R | R2>;
+  <T extends Any, B, E2, R2>(
+    ref: T,
+    f: (value: Value<T>) => Effect.Effect<readonly [B, Value<T>], E2, R2>,
+  ): Effect.Effect<B, Effect.Error<T> | E2, Effect.Services<T> | R2>;
 } = dual(2, function modifyEffect<
   A,
   E,
@@ -2248,7 +2279,10 @@ export const modify: {
   <A, B>(
     f: (value: A) => readonly [B, A],
   ): <E, R>(ref: RefSubject<A, E, R>) => Effect.Effect<B, E, R>;
-  <A, E, R, B>(ref: RefSubject<A, E, R>, f: (value: A) => readonly [B, A]): Effect.Effect<B, E, R>;
+  <T extends Any, B>(
+    ref: T,
+    f: (value: Value<T>) => readonly [B, Value<T>],
+  ): Effect.Effect<B, Effect.Error<T>, Effect.Services<T>>;
 } = dual(2, function modify<
   A,
   E,
@@ -2371,14 +2405,16 @@ export const runUpdates: {
     },
   ): (ref: RefSubject<A, E, R>) => Effect.Effect<B, E | E2 | E3, R | R2 | R3>;
 
-  <A, E, R, B, E2, R2, R3 = never, E3 = never, C = never>(
-    ref: RefSubject<A, E, R>,
-    f: (ref: GetSetDelete<A, E, R>) => Effect.Effect<B, E2, R2>,
+  <T extends Any, B, E2, R2, R3 = never, E3 = never, C = never>(
+    ref: T,
+    f: (
+      ref: GetSetDelete<Value<T>, Effect.Error<T>, Effect.Services<T>>,
+    ) => Effect.Effect<B, E2, R2>,
     options?: {
-      readonly onInterrupt: (value: A) => Effect.Effect<C, E3, R3>;
+      readonly onInterrupt: (value: Value<T>) => Effect.Effect<C, E3, R3>;
       readonly value?: "initial" | "current";
     },
-  ): Effect.Effect<B, E | E2 | E3, R | R2 | R3>;
+  ): Effect.Effect<B, Effect.Error<T> | E2 | E3, Effect.Services<T> | R2 | R3>;
 } = dual(
   isRefSubjectDataFirst,
   function runUpdates<A, E, R, B, E2, R2, R3 = never, E3 = never, C = never>(
@@ -2807,6 +2843,10 @@ export type Identifier<T> =
  * @category Derived queries
  */
 export const mapEffect: {
+  <T extends Any, B, E2, R2>(
+    ref: T,
+    f: (a: Effect.Success<T>) => Effect.Effect<B, E2, R2>,
+  ): Computed<B, Effect.Error<T> | E2, Effect.Services<T> | R2>;
   <T extends RefSubject.Any | Computed.Any | Filtered.Any, B, E2, R2>(
     f: (a: Success<T>) => Effect.Effect<B, E2, R2>,
   ): (
@@ -2905,6 +2945,10 @@ export const map: {
     ? Filtered<B, Error<T>, Services<T>>
     : Computed<B, Error<T>, Services<T>>;
 
+  <T extends Any, B>(
+    ref: T,
+    f: (a: Effect.Success<T>) => B,
+  ): Computed<B, Effect.Error<T>, Effect.Services<T>>;
   <A, E, R, B>(ref: RefSubject<A, E, R> | Computed<A, E, R>, f: (a: A) => B): Computed<B, E, R>;
   <A, E, R, B>(filtered: Filtered<A, E, R>, f: (a: A) => B): Filtered<B, E, R>;
 
