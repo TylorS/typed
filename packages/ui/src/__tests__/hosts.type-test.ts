@@ -1,7 +1,8 @@
 import { Schema, type Scope, type Effect, type Context } from "effect";
+import type { RefSubject } from "@typed/fx";
 import type { Fx } from "@typed/fx/Fx";
 import type { Navigation, NavigationError } from "@typed/navigation";
-import { html, type RenderEvent, type RenderTemplate } from "@typed/template";
+import { html, type RenderEvent, type RenderTemplate, type Renderable } from "@typed/template";
 import { expectTypeOf } from "vitest";
 import * as UI from "../index.js";
 import * as Form from "../Form.js";
@@ -279,3 +280,57 @@ declare const ref: (element: HTMLDivElement) => Effect.Effect<void, "ref-error",
 expectTypeOf(
   UI.WindowSplitter.WindowSplitter({ state: windowSplitter, primaryPaneId: "pane", ref }, host),
 ).toEqualTypeOf<Rendered<Schema.SchemaError | "ref-error", "ref-service">>();
+
+declare const ownedTabs: RefSubject.RefSubject<UI.Tabs.State, "read", "layout">;
+declare const plainTabs: RefSubject.RefSubject<UI.Tabs.State>;
+expectTypeOf(UI.Tabs.List({ state: ownedTabs, content }, host)).toEqualTypeOf<
+  Rendered<"read", "layout">
+>();
+expectTypeOf(
+  UI.Tabs.Tab({ state: plainTabs, id, panelId: "body", content }, host),
+).toEqualTypeOf<Rendered>();
+expectTypeOf(UI.Tabs.Panel({ state: ownedTabs, id, tabId: "item", content }, host)).toEqualTypeOf<
+  Rendered<"read", "layout">
+>();
+declare const child: Effect.Effect<string, "child", "children">;
+declare const click: Effect.Effect<void, "click", "events">;
+declare const hosted: Effect.Effect<RenderEvent, "host", "hosts">;
+const custom = UI.Tabs.Tab(
+  { state: ownedTabs, id, panelId: "body", content: child, onclick: click },
+  (props, children) => {
+    expectTypeOf(children).toEqualTypeOf<typeof child>();
+    expectTypeOf(props["aria-selected"]).toEqualTypeOf<
+      RefSubject.Computed<boolean, "read", "layout">
+    >();
+    expectTypeOf<Renderable.Error<typeof props.onclick>>().toEqualTypeOf<"click" | "read">();
+    return hosted;
+  },
+);
+expectTypeOf(custom).toEqualTypeOf<
+  Rendered<"read" | "child" | "click" | "host", "layout" | "children" | "events" | "hosts">
+>();
+
+declare const externalCollection: RefSubject.RefSubject<
+  UI.Collection.State<string>,
+  "registration",
+  "registry"
+>;
+// @ts-expect-error The registered item's value must match the collection.
+UI.Collection.ref(externalCollection, { id, value: 42 });
+expectTypeOf(
+  UI.Tabs.List({ state: ownedTabs, collection: externalCollection, content }, host),
+).toEqualTypeOf<Rendered<"read" | "registration", "layout" | "registry">>();
+expectTypeOf(
+  UI.Tabs.Tab(
+    { state: ownedTabs, collection: externalCollection, content, id, panelId: "body" },
+    host,
+  ),
+).toEqualTypeOf<Rendered<"read" | "registration", "layout" | "registry">>();
+
+UI.Tabs.List({ state: ownedTabs, collection: externalCollection, content }, (props) => {
+  expectTypeOf<Renderable.Error<typeof props.onkeydown>>().toEqualTypeOf<"read" | "registration">();
+  expectTypeOf<Renderable.Services<typeof props.onkeydown>>().toEqualTypeOf<
+    "layout" | "registry"
+  >();
+  return hosted;
+});

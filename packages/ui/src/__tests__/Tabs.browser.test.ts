@@ -1,10 +1,72 @@
 import { Effect } from "effect";
-import { Fx } from "@typed/fx";
+import { Fx, RefSubject } from "@typed/fx";
 import { DomRenderTemplate, render } from "@typed/template";
 import { assert, describe, it } from "vitest";
 import * as Tabs from "../Tabs.js";
 
+class Layout extends RefSubject.Service<Layout, { selected: string; title: string }>()(
+  "test/TabsLayout",
+) {}
+
 describe("typed/ui/Tabs in browsers", () => {
+  it("uses a layout service for selection and releases registrations and subscriptions", () =>
+    Effect.gen(function* () {
+      document.body.replaceChildren();
+      const collection = yield* Tabs.makeCollection();
+      const state = RefSubject.transformEffect(
+        Layout,
+        ({ selected }) =>
+          Effect.succeed<Tabs.State>({
+            selectedId: selected,
+            activeId: selected,
+            activationMode: "automatic",
+            orientation: "horizontal",
+            loop: true,
+            rtl: false,
+            virtualFocus: false,
+          }),
+        (layout, next) => Effect.succeed({ ...layout, selected: next.selectedId }),
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const mounted: HTMLDivElement[] = [];
+          const list = Tabs.List({
+            state,
+            collection,
+            ref: (element: HTMLDivElement) => {
+              mounted.push(element);
+            },
+            content: ["one", "two"].map((id) =>
+              Tabs.Tab({ state, collection, id, panelId: "body-" + id, content: id }),
+            ),
+          });
+          yield* render(list, document.body).pipe(Fx.take(1), Fx.drain);
+          assert.lengthOf(mounted, 1);
+          assert.lengthOf(yield* collection, 2);
+          assert.isAbove(yield* Layout.subscriberCount, 0);
+          const one = document.querySelector<HTMLButtonElement>("#one")!;
+          const two = document.querySelector<HTMLButtonElement>("#two")!;
+          one.focus();
+          one.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+          yield* Effect.sleep(0);
+          assert.deepEqual(yield* Layout, { selected: "two", title: "Layout" });
+          assert.strictEqual(document.activeElement, two);
+          assert.strictEqual(two.tabIndex, 0);
+          assert.strictEqual(one.tabIndex, -1);
+          assert.strictEqual(two.getAttribute("aria-selected"), "true");
+        }),
+      );
+      assert.lengthOf(yield* collection, 0);
+      assert.strictEqual(yield* Layout.subscriberCount, 0);
+    }).pipe(
+      Effect.provide([
+        Layout.make({ selected: "one", title: "Layout" }),
+        DomRenderTemplate.using(document),
+      ]),
+      Effect.scoped,
+      Effect.runPromise,
+    ));
+
   it("calls the caller's ref once when registering a tab", async () => {
     document.body.replaceChildren();
     await Effect.gen(function* () {

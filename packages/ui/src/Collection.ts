@@ -105,8 +105,11 @@ export type State<Value = unknown, Element extends object = globalThis.Element> 
   Element
 >[];
 
+type Registry = RefSubject.Any<State<any, any>>;
+type ItemOf<C extends Registry> = RefSubject.Value<C>[number];
+
 /**
- * Creates hydrated Collection state. The collection starts with the supplied immutable item array,
+ * Creates Collection state. The collection starts with the supplied immutable item array,
  * or empty.
  *
  * @remarks
@@ -166,14 +169,14 @@ export function makeState<Value = unknown, Element extends object = globalThis.E
  * @since 1.0.0
  * @category Item registration
  */
-export function register<Value, Element extends object, E, R>(
-  collection: RefSubject.RefSubject<State<Value, Element>, E, R>,
-  item: Item<Value, Element>,
-): Effect.Effect<void, E, R | Scope.Scope> {
+export function register<C extends Registry>(
+  collection: C,
+  item: ItemOf<C>,
+): Effect.Effect<void, Effect.Error<C>, Effect.Services<C> | Scope.Scope> {
   return Effect.gen(function* () {
     yield* RefSubject.update(collection, (items) => upsert(items, item)).pipe(Effect.asVoid);
 
-    const services = yield* Effect.context<R>();
+    const services = yield* Effect.context<Effect.Services<C>>();
     const scope = yield* Effect.scope;
     yield* Scope.addFinalizer(
       scope,
@@ -210,10 +213,12 @@ export function register<Value, Element extends object, E, R>(
  * @category Item registration
  */
 
-export function ref<Value, Element extends object, E, R>(
-  collection: RefSubject.RefSubject<State<Value, Element>, E, R>,
-  item: Omit<Item<Value, Element>, "element">,
-): (element: Element) => Effect.Effect<void, E, R | Scope.Scope> {
+export function ref<C extends Registry>(
+  collection: C,
+  item: Omit<Item<ItemOf<C>["value"]>, "element">,
+): (
+  element: NonNullable<ItemOf<C>["element"]>,
+) => Effect.Effect<void, Effect.Error<C>, Effect.Services<C> | Scope.Scope> {
   return Effect.fn((element) => register(collection, { ...item, element }));
 }
 
@@ -317,10 +322,10 @@ export function byDomOrder<ItemType extends Item<unknown, object>>(
   });
 }
 
-function unregisterRegistered<Value, Element extends object, E, R>(
-  collection: RefSubject.RefSubject<State<Value, Element>, E, R>,
-  item: Item<Value, Element>,
-): Effect.Effect<void, E, R> {
+function unregisterRegistered<C extends Registry>(
+  collection: C,
+  item: ItemOf<C>,
+): Effect.Effect<void, Effect.Error<C>, Effect.Services<C>> {
   return RefSubject.update(collection, (items) =>
     items.filter((current) => current.id !== item.id || current !== item),
   ).pipe(Effect.asVoid);

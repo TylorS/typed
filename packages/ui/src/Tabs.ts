@@ -28,6 +28,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -56,6 +57,8 @@ export type Orientation = "horizontal" | "vertical";
 
 /**
  * The visible panel selection, focused tab identity, and activation policy.
+ * With automatic activation, an external store can derive both IDs from its persisted
+ * selection. DOM focus and collection registrations stay local to the mounted list.
  * Manual activation allows `activeId` to differ from `selectedId` until the user commits.
  *
  * @since 1.0.0
@@ -75,7 +78,7 @@ export interface State extends Omit<Composite.State, "orientation"> {
    */
   readonly selectedId: string;
   /**
-   * Id currently active for keyboard navigation; null means no active item.
+   * Tab used for roving tabindex and keyboard navigation.
    * @since 1.0.0
    * @category Keyboard focus
    */
@@ -103,7 +106,7 @@ export interface InitialState {
    */
   readonly selectedId: string;
   /**
-   * Id currently active for keyboard navigation; null means no active item.
+   * Tab used for roving tabindex and keyboard navigation.
    * @since 1.0.0
    * @category Keyboard focus
    */
@@ -229,10 +232,7 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category Panel activation
  */
-export function select<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  selectedId: string,
-): Effect.Effect<State, E, R> {
+export function select<T extends RefSubject.Any<State>>(state: T, selectedId: string) {
   return RefSubject.update(state, (current) => ({ ...current, activeId: selectedId, selectedId }));
 }
 
@@ -246,28 +246,28 @@ export function select<E, R>(
  * @since 1.0.0
  * @category Tab navigation
  */
-export function move<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
+export function move<T extends RefSubject.Any<State>>(
+  state: T,
   items: readonly Collection.Item[],
   direction: Composite.Move,
-): Effect.Effect<State, E, R> {
-  return Effect.gen(function* () {
-    const current = yield* state;
-    const activeId = Composite.moveActiveId(items, current, direction);
-    if (activeId === null) return current;
-    return yield* RefSubject.update(state, (value) => ({
-      ...value,
-      activeId,
-      selectedId: value.activationMode === "automatic" ? activeId : value.selectedId,
-    }));
-  });
+) {
+  return RefSubject.runUpdates(state, ({ get, set }) =>
+    Effect.flatMap(get, (current) => {
+      const activeId = Composite.moveActiveId(items, current, direction);
+      if (activeId === null) return Effect.succeed(current);
+      return set({
+        ...current,
+        activeId,
+        selectedId: current.activationMode === "automatic" ? activeId : current.selectedId,
+      });
+    }),
+  );
 }
 
-function moveAndFocus(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>>,
-  direction: Composite.Move,
-): Effect.Effect<State, Schema.SchemaError> {
+function moveAndFocus<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<string>>,
+>(state: T, collection: C, direction: Composite.Move) {
   return Effect.gen(function* () {
     const next = yield* move(state, yield* collection, direction);
     yield* Composite.focusActive({ state, collection });
@@ -288,7 +288,7 @@ export interface ListOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -312,32 +312,34 @@ export interface ListOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
 }
 
-function listInternalProps<const Options extends ListOptions>(options: Options) {
-  const orientation = RefSubject.map(options.state, (state) => state.orientation);
+function listInternalProps<const Options extends ListOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const orientation = RefSubject.map(state, (state) => state.orientation);
   const onkeydown =
-    options.collection === undefined && options.items === undefined
+    collection === undefined && options.items === undefined
       ? undefined
       : EventHandler.make(
           Effect.fn(function* (event: KeyboardEvent) {
-            const direction = Composite.keyMove(event, yield* options.state);
+            const current = yield* state;
+            const direction = Composite.keyMove(event, current);
             if (direction !== undefined) {
               event.preventDefault();
-              if (options.collection !== undefined) {
-                yield* moveAndFocus(options.state, options.collection, direction);
+              if (collection !== undefined) {
+                yield* moveAndFocus(state, collection, direction);
               } else {
-                yield* move(options.state, options.items!, direction);
+                yield* move(state, options.items!, direction);
               }
               return;
             }
             if (
               (event.key === "Enter" || event.key === " ") &&
-              (yield* options.state).activationMode === "manual"
+              current.activationMode === "manual"
             ) {
               event.preventDefault();
-              yield* select(options.state, (yield* options.state).activeId);
+              yield* select(state, current.activeId);
             }
           }),
         );
@@ -347,7 +349,7 @@ function listInternalProps<const Options extends ListOptions>(options: Options) 
       "aria-label": property("label", undefined),
       "aria-orientation": orientation,
       onkeydown,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 
@@ -385,7 +387,7 @@ export function List<const Options extends ListOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, listInternalProps(options), options.content, (props, content) => {
+  >(options, host, listInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -402,7 +404,7 @@ export interface TabOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -426,7 +428,7 @@ export interface TabOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Flag used by collection movement and widget handlers to skip activation by default.
    * @since 1.0.0
@@ -435,12 +437,13 @@ export interface TabOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly disabled?: boolean;
 }
 
-function tabInternalProps<const Options extends TabOptions>(options: Options) {
-  const selected = RefSubject.map(options.state, (state) => state.selectedId === options.id);
+function tabInternalProps<const Options extends TabOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const selected = RefSubject.map(state, (state) => state.selectedId === options.id);
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.id,
           textValue: options.id,
@@ -454,12 +457,12 @@ function tabInternalProps<const Options extends TabOptions>(options: Options) {
       "aria-controls": options.panelId,
       "aria-selected": selected,
       "aria-disabled": options.disabled ?? false,
-      tabindex: Composite.tabIndex(options.state, options.id),
-      onclick: options.disabled === true ? Effect.void : select(options.state, options.id),
+      tabindex: Composite.tabIndex(state, options.id),
+      onclick: options.disabled === true ? Effect.void : select(state, options.id),
       onfocus:
         options.disabled === true
           ? Effect.void
-          : RefSubject.update(options.state, (state) =>
+          : RefSubject.update(state, (state) =>
               state.activationMode === "automatic"
                 ? { ...state, activeId: options.id, selectedId: options.id }
                 : { ...state, activeId: options.id },
@@ -505,7 +508,7 @@ export function Tab<const Options extends TabOptions, const Host extends HostRes
   >(
     options,
     host,
-    tabInternalProps(options),
+    tabInternalProps<Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -523,7 +526,7 @@ export interface PanelOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -544,7 +547,7 @@ export interface PanelOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function panelInternalProps<const Options extends PanelOptions>(options: Options) {
+function panelInternalProps<const Options extends PanelOptions>(options: Readonly<Options>) {
   const selected = RefSubject.map(options.state, (state) => state.selectedId === options.tabId);
   return () =>
     ({
@@ -592,7 +595,7 @@ export function Panel<const Options extends PanelOptions, const Host extends Hos
   >(
     options,
     host,
-    panelInternalProps(options),
+    panelInternalProps<Options>(options),
     options.content,
     (props, content) => html`<div ...${props}>${content}</div>`,
   );

@@ -224,6 +224,12 @@ export interface MoveOptions<
   readonly includeDisabled?: boolean;
 }
 
+interface Movement {
+  readonly state: RefSubject.Computed<State, any, any> & RefSubject.Any;
+  readonly collection: RefSubject.Any<Collection.State<any, any>>;
+  readonly includeDisabled?: boolean;
+}
+
 /**
  * Public Composite.ActiveIdState behavioral model.
  *
@@ -449,10 +455,7 @@ export function makeState(initial: InitialState = {}) {
  * @since 1.0.0
  * @category Directional movement
  */
-export function move<Value, CompositeState extends State, E, R, E2, R2, Element extends object>(
-  options: MoveOptions<Value, CompositeState, E, R, E2, R2, Element>,
-  direction: Move,
-): Effect.Effect<CompositeState, E | E2, R | R2> {
+export function move<Options extends Movement>(options: Readonly<Options>, direction: Move) {
   return Effect.gen(function* () {
     const current = yield* options.state;
     const activeId = moveActiveId(
@@ -488,10 +491,10 @@ export function move<Value, CompositeState extends State, E, R, E2, R2, Element 
  * @since 1.0.0
  * @category Keyboard focus
  */
-export function tabIndex<CompositeState extends State, E, R>(
-  state: RefSubject.RefSubject<CompositeState, E, R>,
+export function tabIndex<T extends RefSubject.Computed<State, any, any>>(
+  state: T,
   id: string,
-): RefSubject.Computed<0 | -1, E, R> {
+): RefSubject.Computed<0 | -1, Effect.Error<T>, Effect.Services<T>> {
   return RefSubject.map(state, (current) =>
     current.virtualFocus ? -1 : current.activeId === id ? 0 : -1,
   );
@@ -520,9 +523,9 @@ export function tabIndex<CompositeState extends State, E, R>(
  * @since 1.0.0
  * @category Keyboard focus
  */
-export function activeDescendant<CompositeState extends State, E, R>(
-  state: RefSubject.RefSubject<CompositeState, E, R>,
-): RefSubject.Computed<string | undefined, E, R> {
+export function activeDescendant<T extends RefSubject.Computed<State, any, any>>(
+  state: T,
+): RefSubject.Computed<string | undefined, Effect.Error<T>, Effect.Services<T>> {
   return RefSubject.map(state, (current) =>
     current.virtualFocus && current.activeId ? current.activeId : undefined,
   );
@@ -551,9 +554,9 @@ export function activeDescendant<CompositeState extends State, E, R>(
  * @since 1.0.0
  * @category Keyboard focus
  */
-export function rootTabIndex<CompositeState extends State, E, R>(
-  state: RefSubject.RefSubject<CompositeState, E, R>,
-): RefSubject.Computed<0 | -1, E, R> {
+export function rootTabIndex<T extends RefSubject.Computed<State, any, any>>(
+  state: T,
+): RefSubject.Computed<0 | -1, Effect.Error<T>, Effect.Services<T>> {
   return RefSubject.map(state, (current) =>
     current.virtualFocus || current.activeId === null ? 0 : -1,
   );
@@ -621,18 +624,10 @@ export function keyMove(
  * @since 1.0.0
  * @category Keyboard navigation
  */
-export function moveByKey<
-  Value,
-  CompositeState extends State,
-  E,
-  R,
-  E2,
-  R2,
-  Element extends object,
->(
+export function moveByKey<Options extends Movement>(
   event: KeyboardEventLike,
-  options: MoveOptions<Value, CompositeState, E, R, E2, R2, Element>,
-): Effect.Effect<boolean, E | E2, R | R2> {
+  options: Readonly<Options>,
+) {
   return Effect.gen(function* () {
     const direction = keyMove(event, yield* options.state);
     if (direction === undefined) return false;
@@ -668,18 +663,10 @@ export function moveByKey<
  * @category DOM focus and scrolling
  */
 
-export function moveAndFocus<
-  Value,
-  CompositeState extends State,
-  E,
-  R,
-  E2,
-  R2,
-  Element extends object,
->(
-  options: MoveOptions<Value, CompositeState, E, R, E2, R2, Element>,
+export function moveAndFocus<Options extends Movement>(
+  options: Readonly<Options>,
   direction: Move,
-): Effect.Effect<CompositeState, E | E2, R | R2> {
+) {
   return Effect.tap(
     move(options, direction),
     Effect.andThen(focusActive(options), scrollActive(options)),
@@ -710,17 +697,7 @@ export function moveAndFocus<
  * @category DOM focus and scrolling
  */
 
-export function focusActive<
-  Value,
-  CompositeState extends State,
-  E,
-  R,
-  E2,
-  R2,
-  Element extends object,
->(
-  options: MoveOptions<Value, CompositeState, E, R, E2, R2, Element>,
-): Effect.Effect<void, E | E2, R | R2> {
+export function focusActive<Options extends Movement>(options: Readonly<Options>) {
   return Effect.gen(function* () {
     const state = yield* options.state;
     if (state.virtualFocus || state.activeId === null) return;
@@ -784,17 +761,7 @@ export function focusElement(element: object | undefined): Effect.Effect<void> {
  * @category DOM focus and scrolling
  */
 
-export function scrollActive<
-  Value,
-  CompositeState extends State,
-  E,
-  R,
-  E2,
-  R2,
-  Element extends object,
->(
-  options: MoveOptions<Value, CompositeState, E, R, E2, R2, Element>,
-): Effect.Effect<void, E | E2, R | R2> {
+export function scrollActive<Options extends Movement>(options: Readonly<Options>) {
   return Effect.gen(function* () {
     const activeId = (yield* options.state).activeId;
     if (activeId === null) return;
