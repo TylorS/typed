@@ -28,6 +28,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 import * as NativePopover from "./NativePopover.js";
@@ -60,19 +61,13 @@ export interface State extends Omit<Composite.State, "orientation"> {
   readonly open: boolean;
 }
 
-const invokers = new WeakMap<
-  RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  globalThis.Element
->();
+const invokers = new WeakMap<RefSubject.Any<State>, globalThis.Element>();
 
 interface SubmenuOwner {
-  readonly onArrowLeft: Effect.Effect<void, Schema.SchemaError>;
+  readonly onArrowLeft: Effect.Effect<void>;
 }
 
-const submenuOwners = new WeakMap<
-  RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  SubmenuOwner
->();
+const submenuOwners = new WeakMap<RefSubject.Any<State>, SubmenuOwner>();
 
 /**
  * Initial Menu values. The caller supplies id; open defaults false, activeId null, loop true, and
@@ -203,10 +198,7 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category Popup state
  */
-export function setOpen<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  open: boolean,
-): Effect.Effect<State, E, R> {
+export function setOpen<T extends RefSubject.Any<State>>(state: T, open: boolean) {
   return RefSubject.update(state, (value) => ({ ...value, open }));
 }
 
@@ -226,7 +218,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -235,7 +227,7 @@ export interface TriggerOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly content: Renderable.Any;
 }
 
-function triggerProps<const Options extends TriggerOptions>(options: Options) {
+function triggerProps<const Options extends TriggerOptions>(options: Readonly<Options>) {
   const id = RefSubject.map(options.state, (state) => state.id);
   const open = RefSubject.map(options.state, (state) => state.open);
   return () =>
@@ -250,12 +242,12 @@ function triggerProps<const Options extends TriggerOptions>(options: Options) {
         event.preventDefault();
         Dom.currentTarget<HTMLButtonElement>(event).click();
       }),
-      ref: Dom.composeRefs(options.state, invokerRef(options.state)),
+      ref: hydrationRef(options, invokerRef(options.state)),
     }) as const;
 }
 
 function invokerRef(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
+  state: RefSubject.Any<State>,
 ): (element: globalThis.Element) => Effect.Effect<void, never, Scope.Scope> {
   return Effect.fn(function* (element) {
     invokers.set(state, element);
@@ -307,7 +299,7 @@ export function Trigger<
   >(
     options,
     host,
-    triggerProps(options),
+    triggerProps<Options>(options),
     options.content,
     (props, content) => html`<button ...${props}>${content}</button>`,
   );
@@ -341,13 +333,13 @@ export interface ContentOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Parent-menu state and collection used for nested directional navigation and focus return.
    * @since 1.0.0
@@ -384,13 +376,13 @@ export interface ParentMenu {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection: RefSubject.Any<Collection.State<string>>;
   /**
    * Id of the trigger that owns this menu and receives focus when the menu closes.
    * @since 1.0.0
@@ -399,15 +391,31 @@ export interface ParentMenu {
   readonly triggerId: string;
 }
 
-function contentProps<const Options extends ContentOptions>(options: Options) {
-  const id = RefSubject.map(options.state, (state) => state.id);
+function contentProps<
+  const Options extends ContentOptions,
+  C extends RefSubject.Any<Collection.State<string>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
+  const id = RefSubject.map(state, (state) => state.id);
   let typeahead: Composite.TypeaheadBuffer = { value: "", updatedAt: 0 };
+  const parent: Options["parent"] = options.parent;
+  const focusParent =
+    parent === undefined
+      ? Effect.void
+      : Effect.gen(function* () {
+          const { state, collection }: Readonly<NonNullable<Options["parent"]>> = parent;
+          yield* RefSubject.update(state, (current) => ({
+            ...current,
+            activeId: parent.triggerId,
+          }));
+          yield* Composite.focusActive({ state, collection });
+        });
   let restoreParentFocus = false;
   let restoreOwnerFocus = false;
   let restoreInvokerFocus = false;
   let invoker: globalThis.Element | undefined;
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : EventHandler.make(
           Effect.fn(function* (event: KeyboardEvent) {
@@ -415,17 +423,17 @@ function contentProps<const Options extends ContentOptions>(options: Options) {
             if (direction !== undefined) {
               event.preventDefault();
               yield* Composite.moveAndFocus(
-                { state: options.state, collection: options.collection!, includeDisabled: true },
+                { state, collection, includeDisabled: true },
                 direction,
               );
               return;
             }
             if (event.key === "ArrowRight") {
-              const activeId = (yield* options.state).activeId;
+              const activeId = (yield* state).activeId;
               const item =
                 activeId === null
                   ? undefined
-                  : (yield* options.collection!).find((item) => item.id === activeId);
+                  : (yield* collection).find((item) => item.id === activeId);
               const element = item?.submenu === true ? item.element : undefined;
               const click = element === undefined ? undefined : Reflect.get(element, "click");
               if (typeof click === "function") {
@@ -439,45 +447,38 @@ function contentProps<const Options extends ContentOptions>(options: Options) {
               const element = Dom.currentTarget<HTMLDivElement>(event);
               const hidePopover = Reflect.get(element, "hidePopover");
               if (typeof hidePopover === "function") {
-                if (options.parent === undefined && submenuOwners.has(options.state))
+                if (options.parent === undefined && submenuOwners.has(state))
                   restoreOwnerFocus = true;
                 else if (options.parent === undefined) restoreInvokerFocus = true;
                 else restoreParentFocus = true;
                 yield* Effect.sync(() => hidePopover.call(element));
               } else {
-                yield* setOpen(options.state, false);
-                if (options.parent === undefined && submenuOwners.has(options.state)) {
-                  yield* submenuOwners.get(options.state)?.onArrowLeft ?? Effect.void;
+                yield* setOpen(state, false);
+                if (options.parent === undefined && submenuOwners.has(state)) {
+                  yield* submenuOwners.get(state)?.onArrowLeft ?? Effect.void;
                 } else if (options.parent === undefined)
-                  yield* Composite.focusElement(invoker ?? invokers.get(options.state));
+                  yield* Composite.focusElement(invoker ?? invokers.get(state));
                 else {
-                  yield* RefSubject.update(options.parent.state, (state) => ({
-                    ...state,
-                    activeId: options.parent!.triggerId,
-                  }));
-                  yield* Composite.focusActive({
-                    state: options.parent.state,
-                    collection: options.parent.collection,
-                  });
+                  yield* focusParent;
                 }
               }
               return;
             }
             if (event.key === "Escape") {
               restoreInvokerFocus = true;
-              yield* setOpen(options.state, false);
+              yield* setOpen(state, false);
               return;
             }
             if (event.key === "Tab") {
-              yield* setOpen(options.state, false);
+              yield* setOpen(state, false);
               return;
             }
             if (event.key === "Enter" || event.key === " ") {
-              const activeId = (yield* options.state).activeId;
+              const activeId = (yield* state).activeId;
               const element =
                 activeId === null
                   ? undefined
-                  : (yield* options.collection!).find((item) => item.id === activeId)?.element;
+                  : (yield* collection).find((item) => item.id === activeId)?.element;
               const click = element === undefined ? undefined : Reflect.get(element, "click");
               if (typeof click === "function") {
                 event.preventDefault();
@@ -489,37 +490,30 @@ function contentProps<const Options extends ContentOptions>(options: Options) {
             if (key === null) return;
             typeahead = Composite.updateTypeaheadBuffer(typeahead, key, Date.now());
             const activeId = Composite.typeaheadFrom(
-              yield* options.collection!,
+              yield* collection,
               typeahead.value,
-              (yield* options.state).activeId,
+              (yield* state).activeId,
               undefined,
               true,
             );
             if (activeId === null) return;
             event.preventDefault();
-            yield* RefSubject.update(options.state, (state) => ({ ...state, activeId }));
-            yield* Composite.focusActive({ state: options.state, collection: options.collection! });
+            yield* RefSubject.update(state, (state) => ({ ...state, activeId }));
+            yield* Composite.focusActive({ state, collection });
           }),
         );
   const restoreFocus = Effect.gen(function* () {
     if (restoreParentFocus && options.parent !== undefined) {
       restoreParentFocus = false;
-      yield* RefSubject.update(options.parent.state, (state) => ({
-        ...state,
-        activeId: options.parent!.triggerId,
-      }));
-      yield* Composite.focusActive({
-        state: options.parent.state,
-        collection: options.parent.collection,
-      });
+      yield* focusParent;
     }
     if (restoreOwnerFocus) {
       restoreOwnerFocus = false;
-      yield* submenuOwners.get(options.state)?.onArrowLeft ?? Effect.void;
+      yield* submenuOwners.get(state)?.onArrowLeft ?? Effect.void;
     }
     if (restoreInvokerFocus) {
       restoreInvokerFocus = false;
-      yield* Composite.focusElement(invoker ?? invokers.get(options.state));
+      yield* Composite.focusElement(invoker ?? invokers.get(state));
     }
   });
   const toggle = EventHandler.make(
@@ -527,23 +521,23 @@ function contentProps<const Options extends ContentOptions>(options: Options) {
       const open = Dom.toggleState(event) === "open";
       const source = Reflect.get(event, "source");
       if (isElement(source)) invoker = source;
-      const current = yield* options.state;
+      const current = yield* state;
       if (current.open === open) {
         if (!open) yield* restoreFocus;
         return current;
       }
-      if (open && options.collection !== undefined) {
-        const activeId = Composite.moveActiveId(yield* options.collection, current, "first", true);
-        const next = yield* RefSubject.update(options.state, (state) => ({
+      if (open && collection !== undefined) {
+        const activeId = Composite.moveActiveId(yield* collection, current, "first", true);
+        const next = yield* RefSubject.update(state, (state) => ({
           ...state,
           open,
           activeId,
         }));
-        yield* Composite.focusActive({ state: options.state, collection: options.collection });
-        yield* Composite.scrollActive({ state: options.state, collection: options.collection });
+        yield* Composite.focusActive({ state, collection });
+        yield* Composite.scrollActive({ state, collection });
         return next;
       }
-      const next = yield* setOpen(options.state, open);
+      const next = yield* setOpen(state, open);
       if (!open) yield* restoreFocus;
       return next;
     }),
@@ -556,7 +550,7 @@ function contentProps<const Options extends ContentOptions>(options: Options) {
       "aria-label": property("label", undefined),
       onkeydown,
       ontoggle: toggle,
-      ref: Dom.composeRefs(options.state, NativePopover.ref(options.state)),
+      ref: hydrationRef(options, NativePopover.ref(state)),
     }) as const;
 }
 
@@ -600,7 +594,7 @@ export function Content<
     Options["content"],
     HostResult,
     Host
-  >(options, host, contentProps(options), options.content, (props, content) => {
+  >(options, host, contentProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -633,13 +627,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -678,21 +672,22 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly checked?: Renderable.Any<boolean | null | undefined>;
 }
 
-function itemProps<const Options extends ItemOptions>(options: Options) {
+function itemProps<const Options extends ItemOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
   const closesOnActivate = options.role === undefined || options.role === "menuitem";
   const activate =
     options.disabled === true
       ? Effect.void
-      : RefSubject.update(options.state, (state) => ({
+      : RefSubject.update(state, (state) => ({
           ...state,
           activeId: options.id,
           open: closesOnActivate ? false : state.open,
         }));
-  const focus = RefSubject.update(options.state, (state) => ({ ...state, activeId: options.id }));
+  const focus = RefSubject.update(state, (state) => ({ ...state, activeId: options.id }));
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.id,
           textValue: options.textValue ?? options.id,
@@ -707,7 +702,7 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
         options.role === "menuitem" || options.role === undefined
           ? undefined
           : property("checked", false),
-      tabindex: Composite.tabIndex(options.state, options.id),
+      tabindex: Composite.tabIndex(state, options.id),
       onclick: activate,
       onfocus: focus,
       onmouseenter: focus,
@@ -749,7 +744,7 @@ export function Item<const Options extends ItemOptions, const Host extends HostR
   >(
     options,
     host,
-    itemProps(options),
+    itemProps<Options>(options),
     options.content,
     (props, content) => html`<div ...${props}>${content}</div>`,
   );
@@ -769,19 +764,19 @@ export interface SubmenuTriggerOptions<
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<ParentState, Schema.SchemaError>;
+  readonly state: RefSubject.Any<ParentState>;
   /**
    * Whether the item participates as a submenu entry.
    * @since 1.0.0
    * @category Nested menus
    */
-  readonly submenu: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly submenu: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -811,18 +806,20 @@ export interface SubmenuTriggerOptions<
 function submenuTriggerProps<
   ParentState extends Composite.State,
   const Options extends SubmenuTriggerOptions<ParentState>,
->(options: Options) {
-  const submenuId = RefSubject.map(options.submenu, (state) => state.id);
-  const expanded = RefSubject.map(options.submenu, (state) => state.open);
-  const focusEffect = RefSubject.update(options.state, (state) => ({
+>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const submenu = options.submenu;
+  const submenuId = RefSubject.map(submenu, (state) => state.id);
+  const expanded = RefSubject.map(submenu, (state) => state.open);
+  const focusEffect = RefSubject.update(state, (state) => ({
     ...state,
     activeId: options.id,
   }));
   const activateEffect = options.disabled === true ? Effect.void : focusEffect;
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.id,
           textValue: options.textValue ?? options.id,
@@ -839,27 +836,31 @@ function submenuTriggerProps<
       "aria-haspopup": "menu",
       "aria-expanded": expanded,
       "aria-disabled": options.disabled ?? false,
-      tabindex: Composite.tabIndex(options.state, options.id),
+      tabindex: Composite.tabIndex(state, options.id),
       onclick: activateEffect,
       onfocus: focusEffect,
       onmouseenter:
         options.disabled === true
           ? Effect.void
-          : Effect.andThen(activateEffect, setOpen(options.submenu, true)),
-      ref: Dom.composeRefs(
-        register,
-        submenuOwnerRef(options.submenu, options.state, options.collection, options.id),
-      ),
+          : Effect.andThen(activateEffect, setOpen(submenu, true)),
+      ref: Dom.composeRefs(register, submenuOwnerRef(submenu, state, collection, options.id)),
     }) as const;
 }
 
-function submenuOwnerRef<ParentState extends Composite.State>(
-  submenu: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  state: RefSubject.HydratedRefSubject<ParentState, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>> | undefined,
+function submenuOwnerRef<
+  T extends RefSubject.Computed<Composite.State, any, any> & RefSubject.Any,
+  C extends RefSubject.Any<Collection.State<string>> | undefined,
+>(
+  submenu: RefSubject.Any<State>,
+  state: T,
+  collection: C,
   triggerId: string,
-): (element: globalThis.Element) => Effect.Effect<void, never, Scope.Scope> {
+): (
+  element: globalThis.Element,
+) => Effect.Effect<void, never, Scope.Scope | Effect.Services<T | C>> {
   return Effect.fn(function* () {
+    // The submenu can be rendered in a different service context from its trigger.
+    const services = yield* Effect.context<Effect.Services<T | C>>();
     const owner: SubmenuOwner = {
       onArrowLeft: Effect.gen(function* () {
         if (collection === undefined) return;
@@ -869,7 +870,7 @@ function submenuOwnerRef<ParentState extends Composite.State>(
           yield* RefSubject.update(state, (value) => ({ ...value, activeId: triggerId }));
           yield* Composite.focusActive({ state, collection });
         }
-      }),
+      }).pipe(Effect.provide(services), Effect.orDie),
     };
     submenuOwners.set(submenu, owner);
     const scope = yield* Effect.scope;
@@ -904,7 +905,7 @@ export function SubmenuTrigger<
   const Host extends HostResult = never,
 >(
   options: Options & {
-    readonly state: RefSubject.HydratedRefSubject<ParentState, Schema.SchemaError>;
+    readonly state: RefSubject.Any<ParentState>;
   },
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, SubmenuTriggerProps<ParentState, Options>>,

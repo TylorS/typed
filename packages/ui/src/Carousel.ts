@@ -22,6 +22,7 @@ import { RefSubject } from "@typed/fx";
 import { html, type Renderable, type RenderEvent, type RenderTemplate } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -149,10 +150,7 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category Slide navigation
  */
-export function select<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  activeId: string,
-): Effect.Effect<State, E, R> {
+export function select<T extends RefSubject.Any<State>>(state: T, activeId: string) {
   return RefSubject.update(state, (current) => ({ ...current, activeId }));
 }
 
@@ -167,11 +165,10 @@ export function select<E, R>(
  * @since 1.0.0
  * @category Slide navigation
  */
-export function move<E, R, E2, R2>(
-  state: RefSubject.RefSubject<State, E, R>,
-  collection: RefSubject.RefSubject<Collection.State<string>, E2, R2>,
-  direction: "next" | "previous",
-): Effect.Effect<State, E | E2, R | R2> {
+export function move<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<string>>,
+>(state: T, collection: C, direction: "next" | "previous") {
   return Effect.gen(function* () {
     const next = Composite.moveActiveId(
       yield* collection,
@@ -192,9 +189,7 @@ export function move<E, R, E2, R2>(
  * @since 1.0.0
  * @category Rotation policy
  */
-export function toggleRotation<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-): Effect.Effect<State, E, R> {
+export function toggleRotation<T extends RefSubject.Any<State>>(state: T) {
   return RefSubject.update(state, (current) => ({ ...current, paused: !current.paused }));
 }
 
@@ -210,7 +205,7 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -225,7 +220,7 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly label: Renderable.Any<string | null | undefined>;
 }
 
-function rootInternalProps<const Options extends RootOptions>(options: Options) {
+function rootInternalProps<const Options extends RootOptions>(options: Readonly<Options>) {
   const pause = RefSubject.update(options.state, (current) =>
     current.paused ? current : { ...current, paused: true },
   );
@@ -236,9 +231,9 @@ function rootInternalProps<const Options extends RootOptions>(options: Options) 
     }),
     pause,
   );
-  const pauseForPointer = Effect.flatMap(options.state, (current) => {
-    resumeOnPointerLeave = !current.paused;
-    return pause;
+  const pauseForPointer = Effect.gen(function* () {
+    resumeOnPointerLeave = !(yield* options.state).paused;
+    return yield* pause;
   });
   const resumeAfterPointer = Effect.suspend(() => {
     if (!resumeOnPointerLeave) return Effect.void;
@@ -255,7 +250,7 @@ function rootInternalProps<const Options extends RootOptions>(options: Options) 
       onfocusin: pauseForFocus,
       onmouseenter: pauseForPointer,
       onmouseleave: resumeAfterPointer,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type RootInternalProps<Options extends RootOptions> = ReturnType<
@@ -292,7 +287,7 @@ export function Root<const Options extends RootOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, rootInternalProps(options), options.content, (props, content) => {
+  >(options, host, rootInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -309,13 +304,13 @@ export interface SlideOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -336,11 +331,12 @@ export interface SlideOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function slideInternalProps<const Options extends SlideOptions>(options: Options) {
+function slideInternalProps<const Options extends SlideOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.id,
           textValue: options.id,
@@ -351,7 +347,7 @@ function slideInternalProps<const Options extends SlideOptions>(options: Options
       role: "group",
       "aria-roledescription": "slide",
       "aria-label": property("label", undefined),
-      "?hidden": RefSubject.map(options.state, (state) => state.activeId !== options.id),
+      "?hidden": RefSubject.map(state, (state) => state.activeId !== options.id),
       ref: register,
     }) as const;
 }
@@ -389,7 +385,7 @@ export function Slide<const Options extends SlideOptions, const Host extends Hos
     Options["content"],
     HostResult,
     Host
-  >(options, host, slideInternalProps(options), options.content, (props, content) => {
+  >(options, host, slideInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -406,13 +402,13 @@ export interface ControlOptions extends Dom.HostOptions<HTMLButtonElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -421,9 +417,15 @@ export interface ControlOptions extends Dom.HostOptions<HTMLButtonElement> {
   readonly content: Renderable.Any;
 }
 
+type ControlAction<Options extends ControlOptions> = Effect.Effect<
+  unknown,
+  Effect.Error<Options["state"] | Options["collection"]>,
+  Effect.Services<Options["state"] | Options["collection"]>
+>;
+
 function controlInternalProps<const Options extends ControlOptions>(
   options: Options,
-  action: Effect.Effect<unknown, Schema.SchemaError>,
+  action: ControlAction<Options>,
 ) {
   return () => ({ type: "button", onclick: action }) as const;
 }
@@ -437,7 +439,7 @@ function control<const Options extends ControlOptions, const Host extends HostRe
         Host
       >
     | undefined,
-  action: Effect.Effect<unknown, Schema.SchemaError>,
+  action: ControlAction<Options>,
 ) {
   const internal = controlInternalProps(options, action);
   return Dom.renderHost<HTMLButtonElement>()<
@@ -470,19 +472,18 @@ export function Previous<
   const Options extends ControlOptions,
   const Host extends HostResult = never,
 >(
-  options: Options,
+  options: Readonly<Options>,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, ReturnType<ReturnType<typeof controlInternalProps<Options>>>>,
     Options["content"],
     Host
   >,
 ) {
+  const { state, collection } = options;
   return control(
     options,
     host,
-    options.collection === undefined
-      ? Effect.void
-      : move(options.state, options.collection, "previous"),
+    collection === undefined ? Effect.void : move(state, collection, "previous"),
   );
 }
 
@@ -498,19 +499,18 @@ export function Previous<
  * @category Slide controls
  */
 export function Next<const Options extends ControlOptions, const Host extends HostResult = never>(
-  options: Options,
+  options: Readonly<Options>,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, ReturnType<ReturnType<typeof controlInternalProps<Options>>>>,
     Options["content"],
     Host
   >,
 ) {
+  const { state, collection } = options;
   return control(
     options,
     host,
-    options.collection === undefined
-      ? Effect.void
-      : move(options.state, options.collection, "next"),
+    collection === undefined ? Effect.void : move(state, collection, "next"),
   );
 }
 
@@ -529,7 +529,7 @@ export function RotationControl<
   const Options extends Omit<ControlOptions, "collection">,
   const Host extends HostResult = never,
 >(
-  options: Options,
+  options: Readonly<Options>,
   host?: Dom.HostOverride<
     Dom.RenderHostProps<Options, ReturnType<ReturnType<typeof controlInternalProps<Options>>>>,
     Options["content"],

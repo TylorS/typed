@@ -27,6 +27,7 @@ import {
   type RenderTemplate,
 } from "@typed/template";
 import * as Collection from "./Collection.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -165,10 +166,7 @@ export const makeCollection = Collection.makeState<CellPosition>;
  * @since 1.0.0
  * @category Cell focus
  */
-export function activate<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  activeId: string | null,
-): Effect.Effect<State, E, R> {
+export function activate<T extends RefSubject.Any<State>>(state: T, activeId: string | null) {
   return RefSubject.update(state, (current) => ({ ...current, activeId }));
 }
 
@@ -184,13 +182,13 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<CellPosition>>;
+  readonly collection?: RefSubject.Any<Collection.State<CellPosition>>;
   /**
    * Accessible label rendered through aria-label.
    * @since 1.0.0
@@ -211,34 +209,33 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly multiselectable?: Renderable.Any<boolean | null | undefined>;
 }
 
-function rootInternalProps<const Options extends RootOptions>(options: Options) {
+function rootInternalProps<
+  const Options extends RootOptions,
+  C extends RefSubject.Any<Collection.State<CellPosition>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
   const onfocus =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : Effect.gen(function* () {
-          if ((yield* options.state).activeId !== null) return;
-          const first = Collection.byDomOrder(yield* options.collection!)[0];
-          if (first !== undefined) yield* activate(options.state, first.id);
+          if ((yield* state).activeId !== null) return;
+          const first = Collection.byDomOrder(yield* collection)[0];
+          if (first !== undefined) yield* activate(state, first.id);
         });
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : EventHandler.make(
-          Effect.fn((event: KeyboardEvent) => onKeyDown(options.state, options.collection!, event)),
-        );
+      : EventHandler.make(Effect.fn((event: KeyboardEvent) => onKeyDown(state, collection, event)));
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       role: "grid",
       tabindex: 0,
       "aria-label": property("label", undefined),
-      "aria-activedescendant": RefSubject.map(
-        options.state,
-        (state) => state.activeId ?? undefined,
-      ),
+      "aria-activedescendant": RefSubject.map(state, (state) => state.activeId ?? undefined),
       "aria-multiselectable": property("multiselectable", false),
       onfocus,
       onkeydown,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type RootInternalProps<Options extends RootOptions> = ReturnType<
@@ -275,7 +272,7 @@ export function Root<const Options extends RootOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, rootInternalProps(options), options.content, (props, content) => {
+  >(options, host, rootInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -364,13 +361,13 @@ export interface CellOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<CellPosition>>;
+  readonly collection?: RefSubject.Any<Collection.State<CellPosition>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -411,14 +408,15 @@ export interface CellOptions extends Dom.HostOptions<HTMLDivElement> {
 }
 
 function cellInternalProps<const Options extends CellOptions>(
-  options: Options,
+  options: Readonly<Options>,
   role: "gridcell" | "columnheader" | "rowheader",
 ) {
-  const active = RefSubject.map(options.state, (state) => state.activeId === options.id);
+  const { state, collection } = options;
+  const active = RefSubject.map(state, (state) => state.activeId === options.id);
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: { rowId: options.rowId, columnIndex: options.columnIndex },
           textValue: options.id,
@@ -455,7 +453,7 @@ function cell<const Options extends CellOptions, const Host extends HostResult>(
     Options["content"],
     HostResult,
     Host
-  >(options, host, cellInternalProps(options, role), options.content, (props, content) => {
+  >(options, host, cellInternalProps<Options>(options, role), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -529,11 +527,10 @@ export function RowHeader<const Options extends CellOptions, const Host extends 
   return cell(options, host, "rowheader");
 }
 
-function onKeyDown(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<CellPosition>>,
-  event: KeyboardEvent,
-): Effect.Effect<State, Schema.SchemaError> {
+function onKeyDown<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<CellPosition>>,
+>(state: T, collection: C, event: KeyboardEvent) {
   return Effect.gen(function* () {
     const items = Collection.byDomOrder(yield* collection);
     const next = moveActiveId(items, (yield* state).activeId, event);

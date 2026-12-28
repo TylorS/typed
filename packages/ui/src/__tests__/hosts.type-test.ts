@@ -315,8 +315,14 @@ declare const externalCollection: RefSubject.RefSubject<
   "registration",
   "registry"
 >;
+declare const externalCombobox: RefSubject.RefSubject<UI.Combobox.State, "edit", "model">;
 // @ts-expect-error The registered item's value must match the collection.
 UI.Collection.ref(externalCollection, { id, value: 42 });
+UI.Combobox.Input({ state: externalCombobox, collection: externalCollection }, (props) => {
+  expectTypeOf<Renderable.Error<typeof props.onfocus>>().toEqualTypeOf<"edit" | "registration">();
+  expectTypeOf<Renderable.Services<typeof props.onfocus>>().toEqualTypeOf<"model" | "registry">();
+  return hosted;
+});
 expectTypeOf(
   UI.Tabs.List({ state: ownedTabs, collection: externalCollection, content }, host),
 ).toEqualTypeOf<Rendered<"read" | "registration", "layout" | "registry">>();
@@ -326,6 +332,11 @@ expectTypeOf(
     host,
   ),
 ).toEqualTypeOf<Rendered<"read" | "registration", "layout" | "registry">>();
+
+declare const externalMenu: RefSubject.RefSubject<UI.Menu.State, "menu", "popup">;
+expectTypeOf(
+  UI.Menu.SubmenuTrigger({ state: menu, submenu: externalMenu, id, content }, host),
+).toEqualTypeOf<Rendered<Schema.SchemaError | "menu", "popup">>();
 
 UI.Tabs.List({ state: ownedTabs, collection: externalCollection, content }, (props) => {
   expectTypeOf<Renderable.Error<typeof props.onkeydown>>().toEqualTypeOf<"read" | "registration">();

@@ -28,6 +28,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -169,11 +170,7 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category Selection and focus
  */
-export function select<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  id: string,
-  value: string,
-): Effect.Effect<State, E, R> {
+export function select<T extends RefSubject.Any<State>>(state: T, id: string, value: string) {
   return RefSubject.update(state, (current) => ({ ...current, activeId: id, value }));
 }
 
@@ -188,11 +185,10 @@ export function select<E, R>(
  * @since 1.0.0
  * @category Selection and focus
  */
-export function move(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>>,
-  direction: Composite.Move,
-): Effect.Effect<State, Schema.SchemaError> {
+export function move<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<string>>,
+>(state: T, collection: C, direction: Composite.Move) {
   return Effect.gen(function* () {
     const current = yield* state;
     const items = yield* collection;
@@ -221,13 +217,13 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -241,22 +237,26 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    */
   readonly label?: Renderable.Any<string | null | undefined>;
 }
-function rootProps<const Options extends RootOptions>(options: Options) {
+function rootProps<
+  const Options extends RootOptions,
+  C extends RefSubject.Any<Collection.State<string>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
   let typeahead: Composite.TypeaheadBuffer = { value: "", updatedAt: 0 };
   const onfocus =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : Effect.gen(function* () {
-          const current = yield* options.state;
+          const current = yield* state;
           if (current.activeId !== null) return;
-          const item = Composite.moveActiveItem(yield* options.collection!, current, "first");
+          const item = Composite.moveActiveItem(yield* collection, current, "first");
           if (item?.value === undefined) return;
-          yield* select(options.state, item.id, item.value);
-          yield* Composite.focusActive({ state: options.state, collection: options.collection! });
-          yield* Composite.scrollActive({ state: options.state, collection: options.collection! });
+          yield* select(state, item.id, item.value);
+          yield* Composite.focusActive({ state, collection });
+          yield* Composite.scrollActive({ state, collection });
         });
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : EventHandler.make(
           Effect.fn(function* (event: KeyboardEvent) {
@@ -264,17 +264,17 @@ function rootProps<const Options extends RootOptions>(options: Options) {
             if (key !== null) {
               typeahead = Composite.updateTypeaheadBuffer(typeahead, key, Date.now());
               const id = Composite.typeaheadFrom(
-                yield* options.collection!,
+                yield* collection,
                 typeahead.value,
-                (yield* options.state).activeId,
+                (yield* state).activeId,
               );
               if (id !== null) {
                 event.preventDefault();
-                const item = (yield* options.collection!).find((item) => item.id === id);
-                if (item?.value !== undefined) yield* select(options.state, item.id, item.value);
+                const item = (yield* collection).find((item) => item.id === id);
+                if (item?.value !== undefined) yield* select(state, item.id, item.value);
                 yield* Composite.focusActive({
-                  state: options.state,
-                  collection: options.collection!,
+                  state,
+                  collection,
                 });
               }
               return;
@@ -282,7 +282,7 @@ function rootProps<const Options extends RootOptions>(options: Options) {
             const direction = Composite.keyMove(event, { orientation: "vertical" });
             if (direction !== undefined) {
               event.preventDefault();
-              yield* move(options.state, options.collection!, direction);
+              yield* move(state, collection, direction);
             }
           }),
         );
@@ -290,11 +290,11 @@ function rootProps<const Options extends RootOptions>(options: Options) {
     ({
       role: "listbox",
       "aria-label": property("label", undefined),
-      "aria-activedescendant": Composite.activeDescendant(options.state),
-      tabindex: Composite.rootTabIndex(options.state),
+      "aria-activedescendant": Composite.activeDescendant(state),
+      tabindex: Composite.rootTabIndex(state),
       onfocus,
       onkeydown,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type RootProps<Options extends RootOptions> = ReturnType<ReturnType<typeof rootProps<Options>>>;
@@ -328,7 +328,7 @@ export function Root<const Options extends RootOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, rootProps(options), options.content, (props, content) => {
+  >(options, host, rootProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -345,13 +345,13 @@ export interface OptionOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -383,12 +383,13 @@ export interface OptionOptions extends Dom.HostOptions<HTMLDivElement> {
    */
   readonly disabled?: boolean;
 }
-function optionProps<const Options extends OptionOptions>(options: Options) {
-  const selected = RefSubject.map(options.state, (state) => state.value === options.value);
+function optionProps<const Options extends OptionOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const selected = RefSubject.map(state, (state) => state.value === options.value);
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.value,
           textValue: options.textValue ?? options.value,
@@ -400,11 +401,9 @@ function optionProps<const Options extends OptionOptions>(options: Options) {
       role: "option",
       "aria-selected": selected,
       "aria-disabled": options.disabled ?? false,
-      tabindex: Composite.tabIndex(options.state, options.id),
-      onclick:
-        options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
-      onfocus:
-        options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
+      tabindex: Composite.tabIndex(state, options.id),
+      onclick: options.disabled === true ? Effect.void : select(state, options.id, options.value),
+      onfocus: options.disabled === true ? Effect.void : select(state, options.id, options.value),
       ref: register,
     }) as const;
 }
@@ -443,7 +442,7 @@ export function Option<const Options extends OptionOptions, const Host extends H
   >(
     options,
     host,
-    optionProps(options),
+    optionProps<Options>(options),
     options.content,
     (props, content) => html`<div ...${props}>${content}</div>`,
   );

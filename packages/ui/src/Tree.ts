@@ -28,6 +28,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -220,10 +221,7 @@ export function isExpanded(state: State, id: string): boolean {
  * @since 1.0.0
  * @category Expansion
  */
-export function expand<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  id: string,
-): Effect.Effect<State, E, R> {
+export function expand<T extends RefSubject.Any<State>>(state: T, id: string) {
   return RefSubject.update(state, (current) =>
     isExpanded(current, id) ? current : { ...current, expandedIds: [...current.expandedIds, id] },
   );
@@ -239,10 +237,7 @@ export function expand<E, R>(
  * @since 1.0.0
  * @category Expansion
  */
-export function collapse<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  id: string,
-): Effect.Effect<State, E, R> {
+export function collapse<T extends RefSubject.Any<State>>(state: T, id: string) {
   return RefSubject.update(state, (current) => ({
     ...current,
     expandedIds: current.expandedIds.filter((expanded) => expanded !== id),
@@ -259,10 +254,7 @@ export function collapse<E, R>(
  * @since 1.0.0
  * @category Node focus
  */
-export function activate<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  activeId: string | null,
-): Effect.Effect<State, E, R> {
+export function activate<T extends RefSubject.Any<State>>(state: T, activeId: string | null) {
   return RefSubject.update(state, (current) => ({ ...current, activeId }));
 }
 
@@ -278,13 +270,13 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<ItemValue>>;
+  readonly collection?: RefSubject.Any<Collection.State<ItemValue>>;
   /**
    * Accessible label rendered through aria-label.
    * @since 1.0.0
@@ -299,36 +291,38 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function rootInternalProps<const Options extends RootOptions>(options: Options) {
+function rootInternalProps<
+  const Options extends RootOptions,
+  C extends RefSubject.Any<Collection.State<ItemValue>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
   const onfocus =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : Effect.gen(function* () {
-          const current = yield* options.state;
+          const current = yield* state;
           if (current.activeId !== null) return;
           const first = Composite.moveActiveId(
-            visibleItems(yield* options.collection!, current),
+            visibleItems(yield* collection, current),
             current,
             "first",
           );
           if (first === null) return;
-          yield* activate(options.state, first);
-          yield* focusItem(options.collection!, first);
+          yield* activate(state, first);
+          yield* focusItem(collection, first);
         });
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : EventHandler.make(
-          Effect.fn((event: KeyboardEvent) => onKeyDown(options.state, options.collection!, event)),
-        );
+      : EventHandler.make(Effect.fn((event: KeyboardEvent) => onKeyDown(state, collection, event)));
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
     ({
       role: "tree",
       "aria-label": property("label", undefined),
-      tabindex: RefSubject.map(options.state, (state) => (state.activeId === null ? 0 : -1)),
+      tabindex: RefSubject.map(state, (state) => (state.activeId === null ? 0 : -1)),
       onfocus,
       onkeydown,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type RootInternalProps<Options extends RootOptions> = ReturnType<
@@ -364,7 +358,7 @@ export function Root<const Options extends RootOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, rootInternalProps(options), options.content, (props, content) => {
+  >(options, host, rootInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -381,13 +375,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<ItemValue>>;
+  readonly collection?: RefSubject.Any<Collection.State<ItemValue>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -426,12 +420,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function itemInternalProps<const Options extends ItemOptions>(options: Options) {
+function itemInternalProps<const Options extends ItemOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
   const hasChildren = options.hasChildren ?? false;
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: { parentId: options.parentId, hasChildren },
           textValue: options.id,
@@ -443,12 +438,12 @@ function itemInternalProps<const Options extends ItemOptions>(options: Options) 
       role: "treeitem",
       "aria-level": property("level", 1),
       "aria-expanded": hasChildren
-        ? RefSubject.map(options.state, (state) => isExpanded(state, options.id))
+        ? RefSubject.map(state, (state) => isExpanded(state, options.id))
         : undefined,
       "aria-disabled": options.disabled ?? false,
-      tabindex: RefSubject.map(options.state, (state) => (state.activeId === options.id ? 0 : -1)),
-      onfocus: activate(options.state, options.id),
-      onclick: options.disabled === true ? Effect.void : activate(options.state, options.id),
+      tabindex: RefSubject.map(state, (state) => (state.activeId === options.id ? 0 : -1)),
+      onfocus: activate(state, options.id),
+      onclick: options.disabled === true ? Effect.void : activate(state, options.id),
       ref: register,
     }) as const;
 }
@@ -486,7 +481,7 @@ export function Item<const Options extends ItemOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, itemInternalProps(options), options.content, (props, content) => {
+  >(options, host, itemInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -503,7 +498,7 @@ export interface GroupOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Id whose expansion controls this descendant group.
    * @since 1.0.0
@@ -518,7 +513,7 @@ export interface GroupOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function groupInternalProps<const Options extends GroupOptions>(options: Options) {
+function groupInternalProps<const Options extends GroupOptions>(options: Readonly<Options>) {
   return () =>
     ({
       role: "group",
@@ -561,17 +556,16 @@ export function Group<const Options extends GroupOptions, const Host extends Hos
   >(
     options,
     host,
-    groupInternalProps(options),
+    groupInternalProps<Options>(options),
     options.content,
     (props, content) => html`<div ...${props}>${content}</div>`,
   );
 }
 
-function onKeyDown(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<ItemValue>>,
-  event: KeyboardEvent,
-): Effect.Effect<State, Schema.SchemaError> {
+function onKeyDown<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<ItemValue>>,
+>(state: T, collection: C, event: KeyboardEvent) {
   return Effect.gen(function* () {
     const current = yield* state;
     const items = visibleItems(yield* collection, current);
@@ -641,11 +635,12 @@ function visibleItems(
   });
 }
 
-function focusItem(
-  collection: RefSubject.RefSubject<Collection.State<ItemValue>>,
+function focusItem<C extends RefSubject.Any<Collection.State<ItemValue>>>(
+  collection: C,
   id: string,
-): Effect.Effect<void> {
-  return Effect.flatMap(collection, (items) =>
-    Composite.focusElement(items.find((item) => item.id === id)?.element),
-  );
+) {
+  return Effect.gen(function* () {
+    const items = yield* collection;
+    yield* Composite.focusElement(items.find((item) => item.id === id)?.element);
+  });
 }

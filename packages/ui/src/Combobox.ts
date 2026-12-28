@@ -28,6 +28,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 import * as NativePopover from "./NativePopover.js";
@@ -203,17 +204,14 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category Query and popup state
  */
-export function setValue<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  value: string,
-): Effect.Effect<State, E, R> {
+export function setValue<T extends RefSubject.Any<State>>(state: T, value: string) {
   return RefSubject.update(state, (current) => ({ ...current, value, activeId: null, open: true }));
 }
 
-function openPopover(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>> | undefined,
-): Effect.Effect<State, Schema.SchemaError> {
+function openPopover<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<string>>,
+>(state: T, collection: C | undefined) {
   return Effect.gen(function* () {
     const current = yield* state;
     const item =
@@ -232,11 +230,11 @@ function openPopover(
   });
 }
 
-function move(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>>,
+function move<T extends RefSubject.Any<State>, C extends RefSubject.Any<Collection.State<string>>>(
+  state: T,
+  collection: C,
   direction: Composite.Move,
-): Effect.Effect<State, Schema.SchemaError> {
+) {
   return Effect.gen(function* () {
     const next = Composite.moveActiveId(visibleItems(yield* collection), yield* state, direction);
     if (next === null) return yield* state;
@@ -244,18 +242,14 @@ function move(
   });
 }
 
-function select<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
-  id: string,
-  value: string,
-): Effect.Effect<State, E, R> {
+function select<T extends RefSubject.Any<State>>(state: T, id: string, value: string) {
   return RefSubject.update(state, (current) => ({ ...current, activeId: id, value, open: false }));
 }
 
-function selectActive(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>>,
-): Effect.Effect<State, Schema.SchemaError> {
+function selectActive<
+  T extends RefSubject.Any<State>,
+  C extends RefSubject.Any<Collection.State<string>>,
+>(state: T, collection: C) {
   return Effect.gen(function* () {
     const activeId = (yield* state).activeId;
     const item =
@@ -276,13 +270,13 @@ export interface InputOptions extends Dom.HostOptions<HTMLInputElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Native input placeholder text.
    * @since 1.0.0
@@ -291,12 +285,16 @@ export interface InputOptions extends Dom.HostOptions<HTMLInputElement> {
   readonly placeholder?: string;
 }
 
-function inputProps<const Options extends InputOptions>(options: Options) {
-  const id = RefSubject.map(options.state, (state) => state.id);
-  const inputId = RefSubject.map(options.state, (state) => `${state.id}-input`);
-  const open = RefSubject.map(options.state, (state) => state.open);
+function inputProps<
+  const Options extends InputOptions,
+  C extends RefSubject.Any<Collection.State<string>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
+  const id = RefSubject.map(state, (state) => state.id);
+  const inputId = RefSubject.map(state, (state) => `${state.id}-input`);
+  const open = RefSubject.map(state, (state) => state.open);
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : EventHandler.make(
           Effect.fn(function* (event: KeyboardEvent) {
@@ -304,24 +302,24 @@ function inputProps<const Options extends InputOptions>(options: Options) {
               event.key === "ArrowDown" ? "next" : event.key === "ArrowUp" ? "previous" : undefined;
             if (direction !== undefined) {
               event.preventDefault();
-              if (!(yield* options.state).open) {
-                yield* openPopover(options.state, options.collection!);
+              if (!(yield* state).open) {
+                yield* openPopover(state, collection);
               }
-              yield* move(options.state, options.collection!, direction);
+              yield* move(state, collection, direction);
               yield* Composite.scrollActive({
-                state: options.state,
-                collection: options.collection!,
+                state,
+                collection,
               });
               return;
             }
             if (event.key === "Enter") {
-              if ((yield* options.state).activeId === null) return;
+              if ((yield* state).activeId === null) return;
               event.preventDefault();
-              yield* selectActive(options.state, options.collection!);
+              yield* selectActive(state, collection);
               return;
             }
             if (event.key === "Escape") {
-              yield* RefSubject.update(options.state, (state) => ({ ...state, open: false }));
+              yield* RefSubject.update(state, (state) => ({ ...state, open: false }));
             }
           }),
         );
@@ -332,15 +330,15 @@ function inputProps<const Options extends InputOptions>(options: Options) {
       "aria-autocomplete": "list",
       "aria-controls": id,
       "aria-expanded": open,
-      "aria-activedescendant": Composite.activeDescendant(options.state),
+      "aria-activedescendant": Composite.activeDescendant(state),
       placeholder: options.placeholder,
-      ".value": RefSubject.map(options.state, (state) => state.value),
+      ".value": RefSubject.map(state, (state) => state.value),
       oninput: EventHandler.make(
         Effect.fn((event: Event) =>
-          setValue(options.state, Dom.currentTarget<HTMLInputElement>(event).value),
+          setValue(state, Dom.currentTarget<HTMLInputElement>(event).value),
         ),
       ),
-      onfocus: openPopover(options.state, options.collection),
+      onfocus: openPopover(state, collection),
       onkeydown,
     }) as const;
 }
@@ -375,7 +373,7 @@ export function Input<const Options extends InputOptions, const Host extends Hos
   return Dom.renderHost<HTMLInputElement>()<Options, InputProps<Options>, "", HostResult, Host>(
     options,
     host,
-    inputProps(options),
+    inputProps<Options>(options),
     "",
     (props) => html`<input ...${props} />`,
   );
@@ -393,13 +391,13 @@ export interface PopoverOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -408,9 +406,13 @@ export interface PopoverOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly content: Renderable.Any;
 }
 
-function popoverProps<const Options extends PopoverOptions>(options: Options) {
-  const id = RefSubject.map(options.state, (state) => state.id);
-  const inputId = RefSubject.map(options.state, (state) => `${state.id}-input`);
+function popoverProps<
+  const Options extends PopoverOptions,
+  C extends RefSubject.Any<Collection.State<string>> = NonNullable<Options["collection"]>,
+>(options: Readonly<Options> & { readonly collection?: C }) {
+  const { state, collection } = options;
+  const id = RefSubject.map(state, (state) => state.id);
+  const inputId = RefSubject.map(state, (state) => `${state.id}-input`);
   return () =>
     ({
       id,
@@ -420,21 +422,21 @@ function popoverProps<const Options extends PopoverOptions>(options: Options) {
       ontoggle: EventHandler.make(
         Effect.fn(function* (event: Event) {
           const open = Dom.toggleState(event) === "open";
-          const current = yield* options.state;
+          const current = yield* state;
           if (current.open === open) return current;
-          const next = yield* RefSubject.update(options.state, (state) => ({ ...state, open }));
-          if (!open || options.collection === undefined) return next;
-          const item = (yield* options.collection).find((item) => item.value === next.value);
+          const next = yield* RefSubject.update(state, (state) => ({ ...state, open }));
+          if (!open || collection === undefined) return next;
+          const item = (yield* collection).find((item) => item.value === next.value);
           if (item === undefined) return next;
-          const selected = yield* RefSubject.update(options.state, (state) => ({
+          const selected = yield* RefSubject.update(state, (state) => ({
             ...state,
             activeId: item.id,
           }));
-          yield* Composite.scrollActive({ state: options.state, collection: options.collection });
+          yield* Composite.scrollActive({ state, collection });
           return selected;
         }),
       ),
-      ref: Dom.composeRefs(options.state, NativePopover.ref(options.state)),
+      ref: hydrationRef(options, NativePopover.ref(state)),
     }) as const;
 }
 type PopoverProps<Options extends PopoverOptions> = ReturnType<
@@ -474,7 +476,7 @@ export function Popover<
     Options["content"],
     HostResult,
     Host
-  >(options, host, popoverProps(options), options.content, (props, content) => {
+  >(options, host, popoverProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -491,13 +493,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -530,12 +532,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly disabled?: boolean;
 }
 
-function itemProps<const Options extends ItemOptions>(options: Options) {
-  const selected = RefSubject.map(options.state, (state) => state.value === options.value);
+function itemProps<const Options extends ItemOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const selected = RefSubject.map(state, (state) => state.value === options.value);
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.value,
           textValue: options.textValue ?? options.value,
@@ -547,9 +550,8 @@ function itemProps<const Options extends ItemOptions>(options: Options) {
       role: "option",
       "aria-selected": selected,
       "aria-disabled": options.disabled ?? false,
-      tabindex: Composite.tabIndex(options.state, options.id),
-      onclick:
-        options.disabled === true ? Effect.void : select(options.state, options.id, options.value),
+      tabindex: Composite.tabIndex(state, options.id),
+      onclick: options.disabled === true ? Effect.void : select(state, options.id, options.value),
       ref: register,
     }) as const;
 }
@@ -588,7 +590,7 @@ export function Item<const Options extends ItemOptions, const Host extends HostR
   >(
     options,
     host,
-    itemProps(options),
+    itemProps<Options>(options),
     options.content,
     (props, content) => html`<div ...${props}>${content}</div>`,
   );

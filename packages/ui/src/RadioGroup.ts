@@ -23,6 +23,7 @@ import {
 } from "@typed/template";
 import * as Collection from "./Collection.js";
 import * as Composite from "./Composite.js";
+import { hydrationRef } from "./Dom/State.js";
 import * as Dom from "./Dom.js";
 import type { HostResult } from "./Dom/Types.js";
 
@@ -177,11 +178,11 @@ export const makeCollection = Collection.makeState<string>;
  * @since 1.0.0
  * @category State transitions
  */
-export function setValue<E, R>(
-  state: RefSubject.RefSubject<State, E, R>,
+export function setValue<T extends RefSubject.Any<State>>(
+  state: T,
   value: string,
   activeId?: string,
-): Effect.Effect<State, E, R> {
+) {
   return RefSubject.update(state, (current) => ({
     ...current,
     value,
@@ -189,11 +190,11 @@ export function setValue<E, R>(
   }));
 }
 
-function move(
-  state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>,
-  collection: RefSubject.RefSubject<Collection.State<string>>,
+function move<T extends RefSubject.Any<State>, C extends RefSubject.Any<Collection.State<string>>>(
+  state: T,
+  collection: C,
   direction: Composite.Move,
-): Effect.Effect<State, Schema.SchemaError> {
+) {
   return Effect.gen(function* () {
     const current = yield* state;
     const items = yield* collection;
@@ -223,13 +224,13 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Renderable child content for the component host.
    * @since 1.0.0
@@ -244,16 +245,17 @@ export interface RootOptions extends Dom.HostOptions<HTMLDivElement> {
   readonly label?: Renderable.Any<string | null | undefined>;
 }
 
-function rootInternalProps<const Options extends RootOptions>(options: Options) {
+function rootInternalProps<const Options extends RootOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
   const onkeydown =
-    options.collection === undefined
+    collection === undefined
       ? undefined
       : EventHandler.make(
           Effect.fn(function* (event: KeyboardEvent) {
             const direction = Composite.keyMove(event, { orientation: "vertical" });
             if (direction === undefined) return;
             event.preventDefault();
-            yield* move(options.state, options.collection!, direction);
+            yield* move(state, collection, direction);
           }),
         );
   return ({ property }: Dom.InternalPropsHelpers<Options>) =>
@@ -261,7 +263,7 @@ function rootInternalProps<const Options extends RootOptions>(options: Options) 
       role: "radiogroup",
       "aria-label": property("label", undefined),
       onkeydown,
-      ref: options.state,
+      ref: hydrationRef(options),
     }) as const;
 }
 type RootInternalProps<Options extends RootOptions> = ReturnType<
@@ -322,7 +324,7 @@ export function Root<const Options extends RootOptions, const Host extends HostR
     Options["content"],
     HostResult,
     Host
-  >(options, host, rootInternalProps(options), options.content, (props, content) => {
+  >(options, host, rootInternalProps<Options>(options), options.content, (props, content) => {
     return html`<div ...${props}>${content}</div>`;
   });
 }
@@ -342,13 +344,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLInputElement> {
    * @since 1.0.0
    * @category State connection
    */
-  readonly state: RefSubject.HydratedRefSubject<State, Schema.SchemaError>;
+  readonly state: RefSubject.Any<State>;
   /**
    * Item registry used for collection-driven keyboard behavior and mounted ordering.
    * @since 1.0.0
    * @category Item registration
    */
-  readonly collection?: RefSubject.RefSubject<Collection.State<string>>;
+  readonly collection?: RefSubject.Any<Collection.State<string>>;
   /**
    * Stable id used for collection identity and ARIA relationships.
    * @since 1.0.0
@@ -375,12 +377,13 @@ export interface ItemOptions extends Dom.HostOptions<HTMLInputElement> {
   readonly disabled?: boolean;
 }
 
-function itemInternalProps<const Options extends ItemOptions>(options: Options) {
-  const checked = RefSubject.map(options.state, (state) => state.value === options.value);
+function itemInternalProps<const Options extends ItemOptions>(options: Readonly<Options>) {
+  const { state, collection } = options;
+  const checked = RefSubject.map(state, (state) => state.value === options.value);
   const register =
-    options.collection === undefined
+    collection === undefined
       ? undefined
-      : Collection.ref(options.collection, {
+      : Collection.ref(collection, {
           id: options.id,
           value: options.value,
           textValue: options.value,
@@ -399,9 +402,7 @@ function itemInternalProps<const Options extends ItemOptions>(options: Options) 
       "?checked": checked,
       ".checked": checked,
       onchange:
-        options.disabled === true
-          ? Effect.void
-          : setValue(options.state, options.value, options.id),
+        options.disabled === true ? Effect.void : setValue(state, options.value, options.id),
       ref: register,
     }) as const;
 }
@@ -433,7 +434,7 @@ export function Item<const Options extends ItemOptions, const Host extends HostR
     "",
     HostResult,
     Host
-  >(options, host, itemInternalProps(options), "", (props) => html`<input ...${props} />`);
+  >(options, host, itemInternalProps<Options>(options), "", (props) => html`<input ...${props} />`);
 }
 
 /**
