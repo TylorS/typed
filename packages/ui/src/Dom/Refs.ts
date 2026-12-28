@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { RefSubject } from "@typed/fx";
 import { drain, isFx } from "@typed/fx/Fx";
@@ -17,6 +18,81 @@ type HydrationProtocol<Ref> = [Ref] extends [null | undefined]
   : NonNullable<Ref> extends RefSubject.HydrationRef<infer E, infer R>
     ? RefSubject.HydrationRef<E, R>
     : unknown;
+
+/**
+ * Waits until a node is connected to a document, including through a shadow root.
+ *
+ * @remarks
+ * ## Why
+ * Native focus and modal APIs need a connected host. Connection alone gives
+ * no guarantee about layout or visibility.
+ *
+ * ## Ownership and lifetime
+ * Connected nodes complete immediately. Interruption cancels the pending
+ * animation frame. Hidden documents may defer frames.
+ *
+ * @example
+ * ```ts
+ * import { Dom } from "@typed/ui"
+ * import { Effect } from "effect"
+ *
+ * const focus = Effect.fn(function* (button: HTMLButtonElement) {
+ *   yield* Dom.whenConnected(button)
+ *   button.focus()
+ * })
+ * ```
+ *
+ * @since 1.0.0
+ * @category Element refs
+ */
+export function whenConnected(node: Node): Effect.Effect<void> {
+  return Effect.callback((resume) => {
+    if (node.isConnected) {
+      resume(Effect.void);
+      return;
+    }
+    const check = () => {
+      if (node.isConnected) resume(Effect.void);
+      else frame = requestAnimationFrame(check);
+    };
+    let frame = requestAnimationFrame(check);
+    return Effect.sync(() => cancelAnimationFrame(frame));
+  });
+}
+
+/**
+ * Runs an ordinary ref once after connection without blocking template initialization.
+ *
+ * @remarks
+ * ## Why
+ * Compose this ref alongside a hydration ref so state can initialize before
+ * insertion while the callback waits for a connected host.
+ *
+ * ## Ownership and lifetime
+ * The ref Scope owns the wait and the callback's Effect, Stream, or Fx.
+ * Registration returns immediately. Handle failures in the callback when
+ * recovery is needed, since its fiber runs independently of registration.
+ *
+ * @example
+ * ```ts
+ * import { Dom } from "@typed/ui"
+ *
+ * const focus = Dom.onConnected((button: HTMLButtonElement) => button.focus())
+ * ```
+ *
+ * @since 1.0.0
+ * @category Element refs
+ */
+export function onConnected<T extends Node, Result>(
+  ref: (element: T) => Result,
+): (
+  element: T,
+) => Effect.Effect<void, Renderable.Error<Result>, Renderable.Services<Result> | Scope.Scope> {
+  return (element) =>
+    Effect.asVoid(
+      Effect.forkScoped(Effect.andThen(whenConnected(element), () => runRef(ref, element))),
+    );
+}
 
 /**
  * Ref callback produced by combining two compatible element refs.

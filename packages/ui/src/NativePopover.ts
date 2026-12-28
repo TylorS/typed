@@ -1,7 +1,7 @@
-import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
+import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
-import { Fx, RefSubject } from "@typed/fx";
+import type { RefSubject } from "@typed/fx";
+import { nativeOpenRef } from "./Dom/NativeOpen.js";
 
 interface State {
   readonly open: boolean;
@@ -46,42 +46,7 @@ export function ref<T extends RefSubject.Computed<State, any, any>>(
 ): (
   element: HTMLElement,
 ) => Effect.Effect<void, Effect.Error<T>, Effect.Services<T> | Scope.Scope> {
-  return Effect.fn(function* (element) {
-    let pending: Fiber.Fiber<void> | undefined;
-    yield* Effect.forkScoped(
-      Fx.observe(state, Effect.fn(function* (value) {
-        if (pending !== undefined) {
-          const previous = pending;
-          pending = undefined;
-          yield* Fiber.interrupt(previous);
-        }
-        const update = Effect.sync(() => synchronize(element, value.open));
-        if (value.open && !element.isConnected) {
-          pending = yield* Effect.forkScoped(Effect.andThen(whenConnected(element), update));
-        } else {
-          // Connected transitions stay in the observer: Menu/Select can focus
-          // their now-visible items immediately after updating open state.
-          yield* update;
-        }
-      })),
-    );
-  });
-}
-
-// Template refs run before insertion; native showPopover requires a connected host.
-function whenConnected(element: HTMLElement): Effect.Effect<void> {
-  return Effect.callback((resume) => {
-    if (element.isConnected) {
-      resume(Effect.void);
-      return;
-    }
-    const check = () => {
-      if (element.isConnected) resume(Effect.void);
-      else frame = requestAnimationFrame(check);
-    };
-    let frame = requestAnimationFrame(check);
-    return Effect.sync(() => cancelAnimationFrame(frame));
-  });
+  return nativeOpenRef(state, synchronize);
 }
 
 function synchronize(element: HTMLElement, open: boolean): void {

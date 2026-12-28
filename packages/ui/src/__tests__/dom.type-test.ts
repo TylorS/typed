@@ -40,6 +40,13 @@ declare const secondRef: (
   element: HTMLButtonElement,
 ) => Stream.Stream<void, SecondError, SecondService>;
 
+const connectedRef = Dom.onConnected(firstRef);
+type _ConnectedElement = Assert<Equal<Parameters<typeof connectedRef>[0], HTMLButtonElement>>;
+type _ConnectedError = Assert<Equal<Renderable.Error<typeof connectedRef>, FirstError>>;
+type _ConnectedServices = Assert<
+  Equal<Renderable.Services<typeof connectedRef>, FirstService | Scope.Scope>
+>;
+
 const composedRef = Dom.composeRefs(firstRef, secondRef);
 type ComposedRefResult = ReturnType<NonNullable<typeof composedRef>>;
 type _ComposedRefErrors = Assert<Equal<Effect.Error<ComposedRefResult>, FirstError | SecondError>>;
