@@ -49,6 +49,35 @@ describe("RefSubject hydration", () => {
       Effect.runPromise,
     ));
 
+  it.each(["direct", "struct"])(
+    "initializes the server value on a %s write through a view",
+    (mode) =>
+      Effect.gen(function* () {
+        const source = yield* RefSubject.hydrate(
+          Schema.Struct({ a: Schema.Number, b: Schema.Number }),
+          { a: 1, b: 2 },
+        );
+        const view = RefSubject.transformEffect(
+          source,
+          (value) => Effect.succeed(value.a),
+          (current, a) => Effect.succeed({ ...current, a }),
+        );
+
+        if (mode === "direct") {
+          assert.strictEqual(yield* RefSubject.set(view, 3), 3);
+        } else {
+          assert.deepStrictEqual(yield* RefSubject.set(RefSubject.struct({ view }), { view: 3 }), {
+            view: 3,
+          });
+        }
+        assert.deepStrictEqual(yield* source, { a: 3, b: 2 });
+      }).pipe(
+        Effect.provideService(RefSubject.CurrentComputedBehavior, "one"),
+        Effect.scoped,
+        Effect.runPromise,
+      ),
+  );
+
   it("derives equality from the Schema by default", () =>
     Effect.gen(function* () {
       const Value = Schema.Struct({ count: Schema.Finite });

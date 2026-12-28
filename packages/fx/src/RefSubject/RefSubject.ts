@@ -3,6 +3,7 @@
 
 import * as Array from "effect/Array";
 import type * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Effectable from "effect/Effectable";
 import * as Semaphore from "effect/Semaphore";
@@ -553,6 +554,25 @@ export interface RefSubject<A, E = never, R = never>
    * @category State protocol
    */
   readonly [RefSubjectTypeId]: RefSubjectTypeId;
+
+  /**
+   * Source semaphores in member order. Repeated entries identify shared sources.
+   *
+   * @since 2.0.0
+   * @category Transactions
+   */
+  readonly semaphores: Effect.Effect<ReadonlyArray<OrderedSemaphore>, never, R>;
+
+  /**
+   * Builds the operations used inside a composed update. The caller owns the
+   * permits and closes the handle's scope after releasing them.
+   *
+   * @since 2.0.0
+   * @category Transactions
+   */
+  readonly getSetDelete: (
+    writeConcurrency: 1 | "unbounded",
+  ) => Effect.Effect<GetSetDelete<A, E, R>, never, R | Scope.Scope>;
 
   /**
    * Runs an effect that can modify the RefSubject transactionally.
@@ -1223,7 +1243,7 @@ class FilteredImpl<R0, E0, A, E, R, E2, R2, C, E3, R3>
   }
 }
 
-let nextTransactionOrder = 0;
+let nextSemaphoreOrder = 0;
 
 class RefSubjectCore<A, E, R, R2> {
   readonly initial: Effect.Effect<A, E, R>;
@@ -1231,242 +1251,81 @@ class RefSubjectCore<A, E, R, R2> {
   readonly services: Context.Context<R2>;
   readonly scope: Scope.Closeable;
   readonly deferredRef: DeferredRef.DeferredRef<E, A>;
-  readonly semaphore: Semaphore.Semaphore;
-  readonly transactionOrder = nextTransactionOrder++;
+  readonly lock = { order: nextSemaphoreOrder++, semaphore: Semaphore.makeUnsafe(1) };
+
   constructor(
     initial: Effect.Effect<A, E, R>,
     subject: Subject.HoldSubjectImpl<A, E>,
     services: Context.Context<R2>,
     scope: Scope.Closeable,
     deferredRef: DeferredRef.DeferredRef<E, A>,
-    semaphore: Semaphore.Semaphore,
   ) {
     this.initial = initial;
     this.subject = subject;
     this.services = services;
     this.scope = scope;
     this.deferredRef = deferredRef;
-    this.semaphore = semaphore;
   }
 
   public _fiber: Fiber.Fiber<A, E> | undefined = undefined;
 }
 
-type RecordCommit<A, E> = (exit: Exit.Exit<A, E>) => void;
-
-type AnyRefSubjectCore = RefSubjectCore<any, any, any, any>;
-
-type TransactionCommit = readonly [
-  core: AnyRefSubjectCore,
-  exit: Exit.Exit<any, any>,
-  version: number,
-];
-
-interface TransactionAccess {
-  readonly cores: ReadonlyArray<AnyRefSubjectCore>;
-  readonly getSetDelete: (
-    recordCommit: (commit: TransactionCommit) => void,
-  ) => GetSetDelete<any, any, any>;
+/**
+ * A source's single permit and its stable position in the acquisition order.
+ *
+ * @since 2.0.0
+ * @category Transactions
+ */
+export interface OrderedSemaphore {
+  readonly order: number;
+  readonly semaphore: Semaphore.Semaphore;
 }
 
-type TransactionAccessEffect = Effect.Effect<Option.Option<TransactionAccess>, never, any>;
-
-function combineTransactionCores(
-  accesses: ReadonlyArray<TransactionAccess>,
-): ReadonlyArray<AnyRefSubjectCore> {
-  return [...new Set(accesses.flatMap((access) => access.cores))].sort(
-    (left, right) => left.transactionOrder - right.transactionOrder,
-  );
+/**
+ * Acquires each source permit once in creation order. Member operations share
+ * one scope which closes after release, even on failure or interruption.
+ *
+ * @since 2.0.0
+ * @category Transactions
+ */
+export function makeUpdates<A, E, R>(
+  semaphores: RefSubject<A, E, R>["semaphores"],
+  getSetDelete: RefSubject<A, E, R>["getSetDelete"],
+): RefSubject<A, E, R>["updates"] {
+  return (run) =>
+    Effect.flatMap(semaphores, (all) => {
+      const locks = [...new Set(all)].sort((a, b) => a.order - b.order);
+      // Aliased views must observe each other's writes in member order.
+      const access = getSetDelete(locks.length === all.length ? "unbounded" : 1);
+      return Effect.scopedWith((scope) =>
+        Effect.flatMap(Scope.provide(access, scope), (operations) => {
+          let update = Effect.suspend(() => run(operations));
+          for (let i = locks.length - 1; i >= 0; i--) {
+            update = locks[i].semaphore.withPermit(update);
+          }
+          return update;
+        }),
+      );
+    });
 }
 
-function getTupleTransactionAccess(
-  refs: ReadonlyArray<RefSubject.Any>,
-): TransactionAccessEffect | undefined {
-  const accessEffects = refs.map(getTransactionAccess);
-  if (!accessEffects.every((access): access is TransactionAccessEffect => access !== undefined)) {
-    return undefined;
-  }
-
-  return Effect.map(Effect.all(accessEffects, UNBOUNDED), (accessOptions) =>
-    Option.map(Option.all(accessOptions), (accesses) => ({
-      cores: combineTransactionCores(accesses),
-      getSetDelete: (recordCommit: (commit: TransactionCommit) => void) => {
-        const transactions = accesses.map((access) => access.getSetDelete(recordCommit));
-        return {
-          get: Effect.all(
-            transactions.map((transaction) => transaction.get),
-            UNBOUNDED,
-          ),
-          set: (value: ReadonlyArray<any>) =>
-            Effect.all(
-              transactions.map((transaction, index) => transaction.set(value[index])),
-              UNBOUNDED,
-            ),
-          delete: Effect.map(
-            Effect.all(
-              transactions.map((transaction) => transaction.delete),
-              UNBOUNDED,
-            ),
-            Option.all,
-          ),
-        };
-      },
-    })),
-  );
-}
-
-function getStructTransactionAccess(
-  refs: Readonly<Record<string, RefSubject.Any>>,
-): TransactionAccessEffect | undefined {
-  const keys = Object.keys(refs);
-  const accessEffects = keys.map((key) => getTransactionAccess(refs[key]));
-  if (!accessEffects.every((access): access is TransactionAccessEffect => access !== undefined)) {
-    return undefined;
-  }
-
-  return Effect.map(Effect.all(accessEffects, UNBOUNDED), (accessOptions) =>
-    Option.map(Option.all(accessOptions), (accesses) => ({
-      cores: combineTransactionCores(accesses),
-      getSetDelete: (recordCommit: (commit: TransactionCommit) => void) => {
-        const transactions = accesses.map((access) => access.getSetDelete(recordCommit));
-        return {
-          get: Effect.map(
-            Effect.all(
-              transactions.map((transaction) => transaction.get),
-              UNBOUNDED,
-            ),
-            (values) => Object.fromEntries(keys.map((key, index) => [key, values[index]])),
-          ),
-          set: (value: Readonly<Record<string, any>>) =>
-            Effect.all(
-              transactions.map((transaction, index) => transaction.set(value[keys[index]])),
-              UNBOUNDED,
-            ),
-          delete: Effect.map(
-            Effect.all(
-              transactions.map((transaction) => transaction.delete),
-              UNBOUNDED,
-            ),
-            (values) =>
-              Option.all(Object.fromEntries(keys.map((key, index) => [key, values[index]]))),
-          ),
-        };
-      },
-    })),
-  );
-}
-
-function getTransactionAccess(ref: RefSubject.Any): TransactionAccessEffect | undefined {
-  if (ref instanceof RefSubjectImpl) {
-    return Effect.succeed(
-      Option.some({
-        cores: [ref.core],
-        getSetDelete: (recordCommit: (commit: TransactionCommit) => void) =>
-          getSetDelete(ref.core, (exit) =>
-            recordCommit([ref.core, exit, ref.core.deferredRef.version]),
-          ),
+function coreGetSetDelete<A, E, R, R2>(
+  core: RefSubjectCore<A, E, R, R2>,
+  record: (exit: Exit.Exit<A, E> | undefined) => void,
+): GetSetDelete<A, E, Exclude<R, R2>> {
+  return {
+    get: getOrInitializeCore(core, false),
+    set: (value) =>
+      Effect.sync(() => {
+        const exit = Exit.succeed(value);
+        if (core.deferredRef.done(exit)) record(exit);
+        return value;
       }),
-    );
-  }
-
-  if (ref instanceof RefSubjectSimpleTransform) return getTransactionAccess(ref.ref);
-
-  if (ref instanceof RefSubjectTransform) {
-    const accessEffect = getTransactionAccess(ref.ref);
-    if (!accessEffect) return undefined;
-
-    return Effect.map(
-      accessEffect,
-      Option.map((access) => ({
-        cores: access.cores,
-        getSetDelete: (recordCommit: (commit: TransactionCommit) => void) => {
-          const transaction = access.getSetDelete(recordCommit);
-          return {
-            get: Effect.map(transaction.get, ref.toB),
-            set: (value: any) => Effect.map(transaction.set(ref.toA(value)), ref.toB),
-            delete: Effect.map(transaction.delete, Option.map(ref.toB)),
-          };
-        },
-      })),
-    );
-  }
-
-  if (ref instanceof RefSubjectTuple) return getTupleTransactionAccess(ref.refs);
-  if (ref instanceof RefSubjectStruct) return getStructTransactionAccess(ref.refs);
-
-  if (typeof ref === "function") {
-    const service = (ref as any).service as Effect.Effect<RefSubject.Any, never, any>;
-    if (Effect.isEffect(service)) {
-      return Effect.flatMap(service, (providedRef) => {
-        const accessEffect = getTransactionAccess(providedRef);
-        return accessEffect ?? Effect.succeed(Option.none());
-      });
-    }
-  }
-
-  return undefined;
-}
-
-function withTransactionLocks<A, E, R>(
-  cores: ReadonlyArray<AnyRefSubjectCore>,
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> {
-  let locked = effect;
-
-  for (let index = cores.length - 1; index >= 0; index--) {
-    locked = cores[index].semaphore.withPermits(1)(locked);
-  }
-
-  return locked;
-}
-
-function runTransaction<A, E, R>(
-  access: TransactionAccess,
-  run: (ref: GetSetDelete<any, any, any>) => Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> {
-  return Effect.uninterruptibleMask((restore) => {
-    const commits: TransactionCommit[] = [];
-    const transaction = restore(
-      withTransactionLocks(
-        access.cores,
-        Effect.suspend(() =>
-          run(
-            access.getSetDelete((commit) => {
-              commits.push(commit);
-            }),
-          ),
-        ),
-      ),
-    );
-
-    return Effect.flatMap(Effect.exit(transaction), (exit) =>
-      Effect.andThen(
-        Effect.forEach(
-          commits,
-          ([core, commit, version]) => sendCurrentEvent(core, commit, version),
-          {
-            discard: true,
-          },
-        ),
-        exit,
-      ),
-    );
-  }) as Effect.Effect<A, E, R>;
-}
-
-function sendCurrentEvent(
-  core: AnyRefSubjectCore,
-  commit: Exit.Exit<any, any>,
-  version: number,
-): Effect.Effect<unknown, never, any> {
-  return Effect.suspend(() => {
-    const current = MutableRef.get(core.deferredRef.current);
-    return core.deferredRef.version === version &&
-      Option.isSome(current) &&
-      core.deferredRef.eq(current.value, commit)
-      ? sendEvent(core, commit)
-      : Effect.void;
-  });
+    delete: Effect.suspend(() => {
+      record(undefined);
+      return deleteCore(core);
+    }),
+  };
 }
 
 /**
@@ -1506,16 +1365,6 @@ export interface RefSubjectOptions<A> {
   readonly eq?: Equivalence<A>;
 }
 
-function getSetDelete<A, E, R, R2>(
-  ref: RefSubjectCore<A, E, R, R2>,
-  recordCommit: RecordCommit<A, E>,
-): GetSetDelete<A, E, Exclude<R, R2>> {
-  return {
-    get: getOrInitializeCore(ref, false),
-    set: (a) => bufferSuccessCore(ref, a, recordCommit),
-    delete: deleteCore(ref),
-  };
-}
 class RefSubjectImpl<A, E, R, R2>
   extends YieldableFx<A, E, Exclude<R, R2> | Scope.Scope, A, E, Exclude<R, R2>>
   implements RefSubject<A, E, Exclude<R, R2>>
@@ -1527,7 +1376,9 @@ class RefSubjectImpl<A, E, R, R2>
   readonly interrupt: Effect.Effect<void, never, Exclude<R, R2>>;
   readonly subscriberCount: Effect.Effect<number, never, Exclude<R, R2>>;
 
-  readonly core: RefSubjectCore<A, E, R, R2>;
+  readonly semaphores;
+  readonly getSetDelete;
+  private readonly core: RefSubjectCore<A, E, R, R2>;
 
   constructor(core: RefSubjectCore<A, E, R, R2>) {
     super();
@@ -1537,6 +1388,28 @@ class RefSubjectImpl<A, E, R, R2>
     this.interrupt = Effect.provide(interruptCore(core), core.services);
     this.subscriberCount = Effect.provide(core.subject.subscriberCount, core.services);
 
+    this.semaphores = Effect.succeed([core.lock]);
+    this.getSetDelete = () =>
+      Effect.flatMap(Effect.scope, (scope) => {
+        const { deferredRef } = core;
+        let last: Exit.Exit<A, E> | undefined;
+        let version = -1;
+        const tx = coreGetSetDelete(core, (exit) => {
+          last = exit;
+          version = deferredRef.version;
+        });
+        const publish = Effect.suspend(() => {
+          // An observer of an earlier member may have replaced our last write.
+          const current = MutableRef.get(deferredRef.current);
+          return last &&
+            version === deferredRef.version &&
+            Option.isSome(current) &&
+            deferredRef.eq(current.value, last)
+            ? sendEvent(core, last)
+            : Effect.void;
+        });
+        return Effect.as(Scope.addFinalizer(scope, publish), tx);
+      });
     this.updates = this.updates.bind(this);
     this.onSuccess = this.onSuccess.bind(this);
     this.onFailure = this.onFailure.bind(this);
@@ -1552,20 +1425,26 @@ class RefSubjectImpl<A, E, R, R2>
     });
   }
 
-  updates<R3, E3, B>(run: (ref: GetSetDelete<A, E, Exclude<R, R2>>) => Effect.Effect<B, E3, R3>) {
-    return updateCore(this.core, (recordCommit) => run(getSetDelete(this.core, recordCommit)));
+  updates<B, E2, R3>(run: (tx: GetSetDelete<A, E, Exclude<R, R2>>) => Effect.Effect<B, E2, R3>) {
+    return Effect.suspend(() => {
+      const commits: Array<Exit.Exit<A, E>> = [];
+      const tx = coreGetSetDelete(this.core, (exit) => {
+        if (exit) commits.push(exit);
+        else commits.length = 0;
+      });
+      return Effect.ensuring(
+        this.core.lock.semaphore.withPermit(Effect.suspend(() => run(tx))),
+        Effect.forEach(commits, (exit) => sendEvent(this.core, exit), { discard: true }),
+      );
+    });
   }
 
-  onSuccess(value: A): Effect.Effect<unknown, never, Exclude<R, R2>> {
-    return updateCore(this.core, (recordCommit) =>
-      bufferSuccessCore(this.core, value, recordCommit),
-    );
+  onSuccess(value: A) {
+    return commitExit(this.core, Exit.succeed(value));
   }
 
-  onFailure(cause: Cause.Cause<E>): Effect.Effect<unknown, never, Exclude<R, R2>> {
-    return updateCore(this.core, (recordCommit) =>
-      bufferFailureCore(this.core, cause, recordCommit),
-    );
+  onFailure(cause: Cause.Cause<E>) {
+    return commitExit(this.core, Exit.failCause(cause));
   }
 
   toEffect(): Effect.Effect<A, E, Exclude<R, R2>> {
@@ -1743,10 +1622,8 @@ export function fromFx<A, E, R>(
     yield* Effect.forkIn(
       fx.run(
         Sink.make(
-          (cause) =>
-            updateCore(core, (recordCommit) => bufferFailureCore(core, cause, recordCommit)),
-          (value) =>
-            updateCore(core, (recordCommit) => bufferSuccessCore(core, value, recordCommit)),
+          (cause) => publishSource(core, Exit.failCause(cause)),
+          (value) => publishSource(core, Exit.succeed(value)),
         ),
       ),
       core.scope,
@@ -1786,9 +1663,7 @@ export function fromStream<A, E, R>(
     yield* Effect.forkIn(
       stream.pipe(
         redirectCause(core),
-        Stream.runForEach((value) =>
-          updateCore(core, (recordCommit) => bufferSuccessCore(core, value, recordCommit)),
-        ),
+        Stream.runForEach((value) => publishSource(core, Exit.succeed(value))),
       ),
       core.scope,
       { startImmediately: true },
@@ -1887,14 +1762,25 @@ export function fromNullable<A>(
   return make(optionFromNullable(value), options);
 }
 
+// A cold transaction can already hold the lock while waiting for the first
+// source event. Complete its existing gate synchronously. All replacements
+// must acquire the lock, including events racing an effectful reverse mapping.
+function publishSource<A, E, R>(
+  core: RefSubjectCore<A, E, R, R | Scope.Scope>,
+  exit: Exit.Exit<A, E>,
+) {
+  return Effect.suspend(() => {
+    if (Option.isNone(MutableRef.get(core.deferredRef.current))) {
+      core.deferredRef.done(exit);
+      return sendEvent(core, exit);
+    }
+    return commitExit(core, exit);
+  });
+}
+
 function redirectCause<A, E, R>(core: RefSubjectCore<A, E, R, R | Scope.Scope>) {
   return Stream.catchCause((cause: Cause.Cause<E>) =>
-    Stream.unwrap(
-      Effect.as(
-        updateCore(core, (recordCommit) => bufferFailureCore(core, cause, recordCommit)),
-        Stream.empty,
-      ),
-    ),
+    Stream.unwrap(Effect.as(publishSource(core, Exit.failCause(cause)), Stream.empty)),
   );
 }
 
@@ -1915,7 +1801,6 @@ function makeCore<A, E, R>(
       scope,
       deferredRef ??
         DeferredRef.unsafeMake(id, getExitEquivalence(options?.eq ?? equals), subject.lastValue),
-      Semaphore.makeUnsafe(1),
     );
     yield* Scope.addFinalizer(scope, core.subject.interrupt);
     return core;
@@ -1925,7 +1810,12 @@ function makeCore<A, E, R>(
 function makeDeferredCore<A, E = never, R = never>(options?: RefSubjectOptions<A>) {
   return Effect.gen(function* () {
     const deferredRef = yield* DeferredRef.make<E, A>(getExitEquivalence(options?.eq ?? equals));
-    return yield* makeCore<A, E, R>(deferredRef, options, deferredRef);
+    const core = yield* makeCore<A, E, R>(deferredRef, options, deferredRef);
+    yield* Scope.addFinalizer(
+      core.scope,
+      Effect.suspend(() => Deferred.interrupt(deferredRef.deferred)),
+    );
+    return core;
   });
 }
 
@@ -1933,9 +1823,12 @@ function getOrInitializeCore<A, E, R, R2>(
   core: RefSubjectCore<A, E, R, R2>,
   lockInitialize: boolean,
 ): Effect.Effect<A, E, Exclude<R, R2>> {
+  if (core.initial === core.deferredRef) return core.deferredRef;
   return Effect.suspend(() => {
     if (core._fiber === undefined && Option.isNone(MutableRef.get(core.deferredRef.current))) {
-      return initializeCoreAndTap(core, lockInitialize);
+      return Effect.flatMapEager(initializeCoreEffect(core, lockInitialize), () =>
+        tapEventCore(core, core.deferredRef),
+      );
     } else {
       return core.deferredRef;
     }
@@ -1955,11 +1848,9 @@ function initializeCoreEffect<A, E, R, R2>(
     }),
   );
 
-  const isSourceBacked = core.initial === core.deferredRef;
-
   return Effect.flatMap(
     Effect.forkIn(
-      lock && !isSourceBacked ? core.semaphore.withPermits(1)(initialize) : initialize,
+      lock ? core.lock.semaphore.withPermit(initialize) : initialize,
       core.scope,
       // Acquire the initializer's permit before a competing update can hold it while awaiting us.
       { startImmediately: true },
@@ -1973,93 +1864,12 @@ function initializeCoreEffect<A, E, R, R2>(
   );
 }
 
-function initializeCoreAndTap<A, E, R, R2>(
-  core: RefSubjectCore<A, E, R, R2>,
-  lock: boolean,
-): Effect.Effect<A, E, Exclude<R, R2>> {
-  return Effect.flatMapEager(initializeCoreEffect(core, lock), () =>
-    // Kind of weird hack, but this second clause will happen for HydrationRefs that are already hydrated
-    core.deferredRef.current === core.subject.lastValue
-      ? tapEventCore(core, core.deferredRef)
-      : core.deferredRef,
-  );
-}
-
-function updateCore<A, E, R, R2, B, E2, R3>(
-  core: RefSubjectCore<A, E, R, R2>,
-  run: (recordCommit: RecordCommit<A, E>) => Effect.Effect<B, E2, R3>,
-): Effect.Effect<B, E2, Exclude<R, R2> | R3> {
-  return Effect.uninterruptibleMask((restore) => {
-    const commits: Exit.Exit<A, E>[] = [];
-    const transaction = restore(
-      core.semaphore.withPermits(1)(
-        Effect.suspend(() =>
-          run((commit) => {
-            commits.push(commit);
-          }),
-        ),
-      ),
-    );
-
-    return Effect.flatMap(Effect.exit(transaction), (exit) =>
-      Effect.andThen(
-        Effect.forEach(commits, (commit) => sendEvent(core, commit), { discard: true }),
-        exit,
-      ),
-    );
-  });
-}
-
-function setCore<A, E, R, R2>(
-  core: RefSubjectCore<A, E, R, R2>,
-  a: A,
-): Effect.Effect<Option.Option<Exit.Exit<A, E>>> {
-  return Effect.suspend(() => {
-    const exit = Exit.succeed(a);
-
-    if (core.deferredRef.done(exit)) {
-      return Effect.succeed(Option.some(exit));
-    } else {
-      return Effect.succeed(Option.none());
-    }
-  });
-}
-
-function onFailureCore<A, E, R, R2>(
-  core: RefSubjectCore<A, E, R, R2>,
-  cause: Cause.Cause<E>,
-): Effect.Effect<Option.Option<Exit.Exit<A, E>>> {
-  const exit = Exit.failCause(cause);
-
-  return Effect.suspend(() => {
-    if (core.deferredRef.done(exit)) {
-      return Effect.succeed(Option.some(exit));
-    } else {
-      return Effect.succeed(Option.none());
-    }
-  });
-}
-
-function bufferSuccessCore<A, E, R, R2>(
-  core: RefSubjectCore<A, E, R, R2>,
-  value: A,
-  recordCommit: RecordCommit<A, E>,
-): Effect.Effect<A> {
-  return Effect.map(setCore(core, value), (commit) => {
-    if (Option.isSome(commit)) recordCommit(commit.value);
-    return value;
-  });
-}
-
-function bufferFailureCore<A, E, R, R2>(
-  core: RefSubjectCore<A, E, R, R2>,
-  cause: Cause.Cause<E>,
-  recordCommit: RecordCommit<A, E>,
-): Effect.Effect<void> {
-  return Effect.asVoid(
-    Effect.map(onFailureCore(core, cause), (commit) => {
-      if (Option.isSome(commit)) recordCommit(commit.value);
-    }),
+function commitExit<A, E, R, R2>(core: RefSubjectCore<A, E, R, R2>, exit: Exit.Exit<A, E>) {
+  return Effect.uninterruptibleMask((restore) =>
+    Effect.flatMap(
+      restore(core.lock.semaphore.withPermit(Effect.sync(() => core.deferredRef.done(exit)))),
+      (changed) => (changed ? sendEvent(core, exit) : Effect.void),
+    ),
   );
 }
 
@@ -2090,7 +1900,9 @@ function deleteCore<A, E, R, R2>(
 
     return core.subject.subscriberCount.pipe(
       Effect.flatMap((count: number) =>
-        count > 0 && !core._fiber ? initializeCoreEffect(core, false) : Effect.void,
+        count > 0 && !core._fiber && core.initial !== core.deferredRef
+          ? initializeCoreEffect(core, false)
+          : Effect.void,
       ),
       Effect.flatMap(() => Effect.asSome(current.value)),
     );
@@ -2107,7 +1919,7 @@ function tapEventCore<A, E, R, R2, R3>(
 function sendEvent<A, E, R, R2>(
   core: RefSubjectCore<A, E, R, R2>,
   exit: Exit.Exit<A, E>,
-): Effect.Effect<unknown, never, Exclude<R, R2>> {
+): Effect.Effect<unknown> {
   if (Exit.isSuccess(exit)) {
     return core.subject.onSuccess(exit.value);
   } else {
@@ -2755,9 +2567,11 @@ export function Service<Self, A, E = never>() {
 
       // RefSubject
       static readonly [RefSubjectTypeId]: RefSubjectTypeId = RefSubjectTypeId;
-      static readonly updates = <B, E2, R2>(
-        f: (ref: GetSetDelete<A, E, never>) => Effect.Effect<B, E2, R2>,
-      ) => Effect.flatMap(service, (ref) => ref.updates(f));
+      static readonly semaphores = Effect.flatMap(service, (ref) => ref.semaphores);
+      static readonly getSetDelete: RefSubject<A, E, Self>["getSetDelete"] = (concurrency) =>
+        Effect.flatMap(service, (ref) => ref.getSetDelete(concurrency));
+      static readonly updates: RefSubject<A, E, Self>["updates"] = (run) =>
+        Effect.flatMap(service, (ref) => ref.updates(run));
 
       // Yieldable
       static readonly override = Effect.flatten(service);
@@ -3382,6 +3196,9 @@ class RefSubjectSimpleTransform<A, E, R, R2, R3>
   readonly version: Effect.Effect<number, E, R>;
   readonly interrupt: Effect.Effect<void, never, R>;
   readonly subscriberCount: Effect.Effect<number, never, R>;
+  readonly semaphores;
+  readonly getSetDelete;
+  readonly updates;
   private _fx: Fx<A, E, Scope.Scope | R | R2>;
 
   readonly ref: RefSubject<A, E, R>;
@@ -3402,6 +3219,9 @@ class RefSubjectSimpleTransform<A, E, R, R2, R3>
     this.interrupt = ref.interrupt;
     this.subscriberCount = ref.subscriberCount;
 
+    this.semaphores = ref.semaphores;
+    this.getSetDelete = ref.getSetDelete;
+    this.updates = ref.updates;
     this._fx = transformFx(ref);
   }
 
@@ -3411,12 +3231,6 @@ class RefSubjectSimpleTransform<A, E, R, R2, R3>
 
   toEffect(): Effect.Effect<A, E, R | R3> {
     return this.transformEffect(this.ref);
-  }
-
-  updates<E2, R2, C>(
-    run: (ref: GetSetDelete<A, E, R>) => Effect.Effect<C, E2, R2>,
-  ): Effect.Effect<C, E | E2, R | R2> {
-    return this.ref.updates(run);
   }
 
   onFailure(cause: Cause.Cause<E>): Effect.Effect<unknown, never, R> {
@@ -3458,64 +3272,128 @@ export const slice: {
   return new RefSubjectSimpleTransform(ref, (_) => fxSlice(_, { skip, take }), identity);
 });
 
-class RefSubjectTransform<A, B, E, R>
-  extends YieldableFx<B, E, R | Scope.Scope, B, E, R>
-  implements RefSubject<B, E, R>
+class RefSubjectTransform<A, B, E, R, E2, R2>
+  extends YieldableFx<B, E | E2, R | R2 | Scope.Scope, B, E | E2, R | R2>
+  implements RefSubject<B, E | E2, R | R2>
 {
   readonly [ComputedTypeId]: ComputedTypeId = ComputedTypeId;
   readonly [RefSubjectTypeId]: RefSubjectTypeId = RefSubjectTypeId;
 
-  readonly version: Effect.Effect<number, E, R>;
-  readonly interrupt: Effect.Effect<void, never, R>;
-  readonly subscriberCount: Effect.Effect<number, never, R>;
-  private _fx: Fx<B, E, Scope.Scope | R>;
+  readonly version;
+  readonly interrupt;
+  readonly subscriberCount;
+  readonly semaphores;
+  readonly getSetDelete;
+  readonly updates: RefSubject<B, E | E2, R | R2>["updates"];
+  private readonly fx;
 
-  readonly ref: RefSubject<A, E, R>;
-  readonly toB: (a: A) => B;
-  readonly toA: (b: B) => A;
-
-  constructor(ref: RefSubject<A, E, R>, toB: (a: A) => B, toA: (b: B) => A) {
+  constructor(
+    readonly ref: RefSubject<A, E, R>,
+    private readonly read: (value: A) => Effect.Effect<B, E2, R2>,
+    private readonly write: (
+      current: Effect.Effect<A, E, R>,
+      next: B,
+    ) => Effect.Effect<A, E | E2, R | R2>,
+    readonly onFailure: (cause: Cause.Cause<E | E2>) => Effect.Effect<unknown, never, R>,
+  ) {
     super();
-
-    this.ref = ref;
-    this.toB = toB;
-    this.toA = toA;
     this.version = ref.version;
     this.interrupt = ref.interrupt;
     this.subscriberCount = ref.subscriberCount;
-
-    this._fx = fxMapEffect(ref, (a) => Effect.succeed(toB(a)));
+    this.fx = fxMapEffect(ref, read);
+    this.semaphores = ref.semaphores;
+    this.getSetDelete = (concurrency: 1 | "unbounded") =>
+      Effect.map(ref.getSetDelete(concurrency), (source) => this.transformUpdates(source));
+    this.updates = (run) => ref.updates((source) => run(this.transformUpdates(source)));
   }
 
-  run<R2>(sink: Sink.Sink<B, E, R2>) {
-    return this._fx.run(sink);
+  run<RSink>(sink: Sink.Sink<B, E | E2, RSink>) {
+    return this.fx.run(sink);
   }
 
-  toEffect(): Effect.Effect<B, E, R> {
-    return Effect.map(this.ref, this.toB);
+  toEffect() {
+    return Effect.flatMap(this.ref, this.read);
   }
 
-  updates<E2, R2, C>(
-    run: (ref: GetSetDelete<B, E, R>) => Effect.Effect<C, E2, R2>,
-  ): Effect.Effect<C, E | E2, R | R2> {
-    return this.ref.updates((innerRef) => {
-      const getSetDelete: GetSetDelete<B, E, R> = {
-        get: Effect.map(innerRef.get, this.toB),
-        set: (b: B) => Effect.map(innerRef.set(this.toA(b)), this.toB),
-        delete: Effect.map(innerRef.delete, Option.map(this.toB)),
-      };
-      return run(getSetDelete);
-    });
+  private transformUpdates(source: GetSetDelete<A, E, R>): GetSetDelete<B, E | E2, R | R2> {
+    const get = Effect.flatMap(source.get, this.read);
+    return {
+      get,
+      set: (next) =>
+        Effect.flatMap(this.write(source.get, next), (value) =>
+          // Validate the normalized view before publishing the source value.
+          Effect.flatMap(this.read(value), (result) => Effect.as(source.set(value), result)),
+        ),
+      // Do not initialize an empty source just to reset it.
+      delete: Effect.flatMap(this.version, (version) =>
+        version < 0
+          ? Effect.as(source.delete, Option.none<B>())
+          : Effect.flatMap(get, (previous) => Effect.as(source.delete, Option.some(previous))),
+      ),
+    };
   }
 
-  onFailure(cause: Cause.Cause<E>): Effect.Effect<unknown, never, R> {
-    return this.ref.onFailure(cause);
-  }
-
-  onSuccess(value: B): Effect.Effect<unknown, never, R> {
-    return this.ref.onSuccess(this.toA(value));
-  }
+  readonly onSuccess = (value: B) => Effect.orDie(this.updates((view) => view.set(value)));
 }
+
+/**
+ * Derives a writable view without allocating a store or subscribing to the source.
+ *
+ * @remarks
+ * The setter receives the current source value inside its serialized update. The
+ * getter validates the resulting source value before commit and returns the normalized view.
+ * Calling reset clears the source and returns the previous view when initialized.
+ *
+ * Use set or update to handle typed failures. The infallible Sink callbacks report
+ * failures as defects, so a view error cannot replace the source's value.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from "effect"
+ * import { RefSubject } from "@typed/fx"
+ *
+ * const program = Effect.gen(function* () {
+ *   const layout = yield* RefSubject.make({ selected: "a", title: "Tabs" })
+ *   const selection = RefSubject.transformEffect(
+ *     layout,
+ *     (current) => Effect.succeed(current.selected),
+ *     (current, selected) => Effect.succeed({ ...current, selected }),
+ *   )
+ *   yield* RefSubject.set(selection, "b")
+ *   return yield* layout
+ * })
+ * ```
+ *
+ * @since 2.0.0
+ * @category Writable views
+ */
+export const transformEffect: {
+  <A, B, E2, R2, E3, R3>(
+    get: (value: A) => Effect.Effect<B, E2, R2>,
+    set: (current: A, next: B) => Effect.Effect<A, E3, R3>,
+  ): <E, R>(ref: RefSubject<A, E, R>) => RefSubject<B, E | E2 | E3, R | R2 | R3>;
+  <A, E, R, B, E2, R2, E3, R3>(
+    ref: RefSubject<A, E, R>,
+    get: (value: A) => Effect.Effect<B, E2, R2>,
+    set: (current: A, next: B) => Effect.Effect<A, E3, R3>,
+  ): RefSubject<B, E | E2 | E3, R | R2 | R3>;
+} = dual(3, function transformEffect<
+  A,
+  E,
+  R,
+  B,
+  E2,
+  R2,
+  E3,
+  R3,
+>(ref: RefSubject<A, E, R>, get: (value: A) => Effect.Effect<B, E2, R2>, set: (current: A, next: B) => Effect.Effect<A, E3, R3>) {
+  return new RefSubjectTransform<A, B, E, R, E2 | E3, R2 | R3>(
+    ref,
+    get,
+    (current, next) => Effect.flatMap(current, (value) => set(value, next)),
+    (cause) => Effect.orDie(Effect.failCause(cause)),
+  );
+});
 
 /**
  * Transforms a `RefSubject` invariantly using bidirectional mapping functions.
@@ -3524,7 +3402,8 @@ class RefSubjectTransform<A, B, E, R>
  * ## Why
  *
  * Creates a bidirectional lens over state: reads map outward and writes map back to the original
- * RefSubject without allocating a second store.
+ * RefSubject without allocating a second store. The reverse mapping can replace an
+ * uninitialized value without reading it. Use transformEffect when it needs the current value.
  *
  * ## Ownership and lifetime
  *
@@ -3573,7 +3452,12 @@ export const transform: {
   R,
   B,
 >(ref: RefSubject<A, E, R>, toB: (a: A) => B, toA: (b: B) => A): RefSubject<B, E, R> {
-  return new RefSubjectTransform(ref, toB, toA);
+  return new RefSubjectTransform<A, B, E, R, never, never>(
+    ref,
+    (value) => Effect.succeed(toB(value)),
+    (_, next) => Effect.sync(() => toA(next)),
+    (cause) => ref.onFailure(cause),
+  );
 });
 
 type RefKind = "r" | "c" | "f";
@@ -3656,22 +3540,16 @@ type MergeKinds<Kinds extends ReadonlyArray<any>> = Kinds extends readonly [
   ? MergeKind<Head, MergeKinds<Tail>>
   : "r";
 
+type RefSubjectValues<Refs> = { readonly [K in keyof Refs]: Effect.Success<Refs[K]> };
+
 type FilteredStructFrom<
   Refs extends Readonly<Record<string, RefSubject.Any | Computed.Any | Filtered.Any>>,
-> = Filtered<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
-  FxError<Refs[keyof Refs]>,
-  Effect.Services<Refs[keyof Refs]>
->;
+> = Filtered<RefSubjectValues<Refs>, FxError<Refs[keyof Refs]>, Effect.Services<Refs[keyof Refs]>>;
 
 type ComputedStructFrom<
   Refs extends Readonly<Record<string, RefSubject.Any | Computed.Any | Filtered.Any>>,
 > = Computed<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
+  RefSubjectValues<Refs>,
   Effect.Error<Refs[keyof Refs]>,
   Effect.Services<Refs[keyof Refs]>
 >;
@@ -3679,9 +3557,7 @@ type ComputedStructFrom<
 type RefSubjectStructFrom<
   Refs extends Readonly<Record<string, RefSubject.Any | Computed.Any | Filtered.Any>>,
 > = RefSubject<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
+  RefSubjectValues<Refs>,
   Effect.Error<Refs[keyof Refs]>,
   Effect.Services<Refs[keyof Refs]>
 >;
@@ -3715,37 +3591,19 @@ type FilteredTupleFrom<
   Refs extends ReadonlyArray<
     RefSubject<any, any, any> | Computed<any, any, any> | Filtered<any, any, any>
   >,
-> = Filtered<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
-  FxError<Refs[number]>,
-  Effect.Services<Refs[number]>
->;
+> = Filtered<RefSubjectValues<Refs>, FxError<Refs[number]>, Effect.Services<Refs[number]>>;
 
 type ComputedTupleFrom<
   Refs extends ReadonlyArray<
     RefSubject<any, any, any> | Computed<any, any, any> | Filtered<any, any, any>
   >,
-> = Computed<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
-  Effect.Error<Refs[number]>,
-  Effect.Services<Refs[number]>
->;
+> = Computed<RefSubjectValues<Refs>, Effect.Error<Refs[number]>, Effect.Services<Refs[number]>>;
 
 type RefSubjectTupleFrom<
   Refs extends ReadonlyArray<
     RefSubject<any, any, any> | Computed<any, any, any> | Filtered<any, any, any>
   >,
-> = RefSubject<
-  {
-    readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-  },
-  Effect.Error<Refs[number]>,
-  Effect.Services<Refs[number]>
->;
+> = RefSubject<RefSubjectValues<Refs>, Effect.Error<Refs[number]>, Effect.Services<Refs[number]>>;
 
 /**
  * Combines multiple `RefSubject`, `Computed`, or `Filtered` instances into a single struct.
@@ -3863,16 +3721,10 @@ export function tuple<const Refs extends ReadonlyArray<Ref>>(refs: Refs): TupleF
 function makeTupleRef<const Refs extends ReadonlyArray<RefSubject<any, any, any>>>(
   refs: Refs,
 ): RefSubjectTupleFrom<Refs> {
-  return new RefSubjectTuple(refs);
+  return new CompositeRef(refs, (values) => values as RefSubjectValues<Refs>, identity);
 }
 
 const UNBOUNDED = { concurrency: "unbounded" } as const;
-
-const sampleRefSubject = (ref: RefSubject.Any): Effect.Effect<any, any, any> =>
-  // @effect-diagnostics-next-line unnecessaryEffectGen:off
-  Effect.gen(function* () {
-    return yield* ref;
-  });
 
 function versionedInContext<R0, E0, A, E, R, B, E2, R2>(
   make: () => Versioned.Versioned<R0, E0, A, E, R, B, E2, R2>,
@@ -3904,168 +3756,103 @@ function versionedInContext<R0, E0, A, E, R, B, E2, R2>(
   })();
 }
 
-function makeCompositeVersioned(
-  refs: ReadonlyArray<RefSubject.Any>,
-  current: Effect.Effect<any, any, any>,
-): Versioned.Versioned<any, any, any, any, any, any, any, any> {
+function makeCompositeVersioned<A, E, R>(
+  refs: ReadonlyArray<RefSubject<any, E, R>>,
+  current: Effect.Effect<A, E, R>,
+) {
   const version = Effect.map(
-    Effect.all(
-      refs.map((ref) => ref.version),
-      UNBOUNDED,
-    ),
+    Effect.forEach(refs, (ref) => ref.version, UNBOUNDED),
     (versions) => versions.reduce(sum, 0),
   );
-  const changes = skipRepeats(fxMapEffect(fxMergeAll(...refs), () => current));
+  const changes =
+    refs.length === 0
+      ? fxFromEffect(current)
+      : skipRepeats(fxMapEffect(fxMergeAll(...refs), () => current));
 
   return versionedInContext(() => Versioned.hold(Versioned.make(version, changes, current)));
 }
 
-class RefSubjectTuple<const Refs extends ReadonlyArray<RefSubject<any, any, any>>>
-  extends YieldableFx<
-    {
-      readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-    },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>,
-    {
-      readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-    },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>
-  >
-  implements RefSubjectTupleFrom<Refs>
+class CompositeRef<A, E, R>
+  extends YieldableFx<A, E, R | Scope.Scope, A, E, R>
+  implements RefSubject<A, E, R>
 {
   readonly [ComputedTypeId]: ComputedTypeId = ComputedTypeId;
   readonly [RefSubjectTypeId]: RefSubjectTypeId = RefSubjectTypeId;
 
-  readonly version: Effect.Effect<
-    number,
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>
-  >;
-  readonly interrupt: Effect.Effect<void, never, Effect.Services<Refs[number]>>;
-  readonly subscriberCount: Effect.Effect<number, never, Effect.Services<Refs[number]>>;
+  readonly version;
+  readonly interrupt;
+  readonly subscriberCount;
+  readonly semaphores;
+  readonly getSetDelete;
+  readonly updates;
+  private readonly versioned;
 
-  private versioned: Versioned.Versioned<
-    Effect.Services<Refs[number]>,
-    Effect.Error<Refs[number]>,
-    { readonly [K in keyof Refs]: Effect.Success<Refs[K]> },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>,
-    { readonly [K in keyof Refs]: Effect.Success<Refs[K]> },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>
-  >;
-
-  private getSetDelete: GetSetDelete<
-    { readonly [K in keyof Refs]: Effect.Success<Refs[K]> },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>
-  >;
-
-  readonly refs: Refs;
-
-  constructor(refs: Refs) {
+  constructor(
+    private readonly refs: ReadonlyArray<RefSubject<any, E, R>>,
+    fromValues: (values: ReadonlyArray<any>) => A,
+    toValues: (value: A) => ReadonlyArray<any>,
+  ) {
     super();
-
-    this.refs = refs;
-    this.versioned = (
-      refs.length > 0 && getTupleTransactionAccess(refs)
-        ? makeCompositeVersioned(refs, Effect.all(refs.map(sampleRefSubject), UNBOUNDED))
-        : versionedInContext(() => Versioned.hold(Versioned.tuple(refs)))
-    ) as any;
-    this.version = this.versioned.version;
-    this.interrupt = Effect.all(
-      refs.map((r) => r.interrupt),
-      UNBOUNDED,
+    const current = Effect.map(
+      Effect.forEach(refs, (ref) => ref, UNBOUNDED),
+      fromValues,
     );
+    this.versioned = makeCompositeVersioned(refs, current);
+    this.version = this.versioned.version;
+    this.interrupt = Effect.forEach(refs, (ref) => ref.interrupt, { ...UNBOUNDED, discard: true });
     this.subscriberCount = Effect.map(
-      Effect.all(
-        refs.map((r) => r.subscriberCount),
-        UNBOUNDED,
-      ),
+      Effect.forEach(refs, (ref) => ref.subscriberCount, UNBOUNDED),
       Array.reduce(0, sum),
     );
-
-    this.getSetDelete = {
-      get: this.versioned,
-      set: (a) =>
-        Effect.all(
-          refs.map((r, i) => set(r, a[i])),
-          UNBOUNDED,
-        ) as any,
-      delete: Effect.map(
-        Effect.all(
-          refs.map((r) => reset(r)),
-          UNBOUNDED,
-        ),
-        Option.all,
-      ) as any,
-    };
-
-    this.updates = this.updates.bind(this);
-    this.onFailure = this.onFailure.bind(this);
-    this.onSuccess = this.onSuccess.bind(this);
+    this.semaphores = Effect.map(
+      Effect.forEach(refs, (ref) => ref.semaphores, UNBOUNDED),
+      (lists) => lists.flat(),
+    );
+    // Scope finalizers run in reverse registration order. Publish in member order.
+    const reversed = refs.toReversed();
+    this.getSetDelete = (concurrency: 1 | "unbounded") =>
+      Effect.map(
+        Effect.forEach(reversed, (ref) => ref.getSetDelete(concurrency)),
+        (handles): GetSetDelete<A, E, R> => {
+          const members = handles.reverse();
+          return {
+            get: Effect.map(
+              Effect.forEach(members, (ref) => ref.get, UNBOUNDED),
+              fromValues,
+            ),
+            set: (value) => {
+              const values = toValues(value);
+              return Effect.map(
+                Effect.forEach(members, (ref, i) => ref.set(values[i]), { concurrency }),
+                fromValues,
+              );
+            },
+            delete: Effect.map(
+              Effect.forEach(members, (ref) => ref.delete, { concurrency }),
+              (values) => Option.map(Option.all(values), fromValues),
+            ),
+          };
+        },
+      );
+    this.updates = makeUpdates(this.semaphores, this.getSetDelete);
   }
 
-  run<R2 = never>(
-    sink: Sink.Sink<
-      {
-        readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-      },
-      Effect.Error<Refs[number]>,
-      R2
-    >,
-  ): Effect.Effect<unknown, never, Effect.Services<Refs[number]> | R2> {
+  run<RSink>(sink: Sink.Sink<A, E, RSink>) {
     return this.versioned.run(sink);
   }
 
-  override toEffect(): Effect.Effect<
-    { readonly [K in keyof Refs]: Effect.Success<Refs[K]> },
-    Effect.Error<Refs[number]>,
-    Effect.Services<Refs[number]>
-  > {
+  toEffect(): Effect.Effect<A, E, R> {
     return this.versioned;
   }
 
-  updates<E2, R2, C>(
-    run: (
-      ref: GetSetDelete<
-        {
-          readonly [K in keyof Refs]: Effect.Success<Refs[K]>;
-        },
-        Effect.Error<Refs[number]>,
-        Effect.Services<Refs[number]>
-      >,
-    ) => Effect.Effect<C, E2, R2>,
-  ): Effect.Effect<C, Effect.Error<Refs[number]> | E2, Effect.Services<Refs[number]> | R2> {
-    const accessEffect = getTransactionAccess(this);
-    return accessEffect
-      ? Effect.flatMap(accessEffect, (transactionAccess) =>
-          Option.isSome(transactionAccess)
-            ? runTransaction<
-                C,
-                Effect.Error<Refs[number]> | E2,
-                Effect.Services<Refs[number]> | R2
-              >(transactionAccess.value, run as any)
-            : Effect.suspend(() => run(this.getSetDelete)),
-        )
-      : Effect.suspend(() => run(this.getSetDelete));
-  }
+  readonly onFailure = (cause: Cause.Cause<E>) =>
+    Effect.forEach(this.refs, (ref) => ref.onFailure(cause), { discard: true });
 
-  onFailure(
-    cause: Cause.Cause<Effect.Error<Refs[number]>>,
-  ): Effect.Effect<unknown, never, Effect.Services<Refs[number]>> {
-    return Effect.all(this.refs.map((ref) => ref.onFailure(cause)));
-  }
-
-  onSuccess(value: { readonly [K in keyof Refs]: Effect.Success<Refs[K]> }): Effect.Effect<
-    unknown,
-    never,
-    Effect.Services<Refs[number]>
-  > {
-    return Effect.catchCause(this.getSetDelete.set(value), (c) => this.onFailure(c));
-  }
+  readonly onSuccess = (value: A) =>
+    Effect.catchCause(
+      this.updates((ref) => ref.set(value)),
+      this.onFailure,
+    );
 }
 
 function makeTupleComputed<const Refs extends ReadonlyArray<Computed<any, any, any>>>(
@@ -4086,158 +3873,16 @@ function makeTupleFiltered<
   ) as any;
 }
 
-function makeStructRef<const Refs extends Readonly<Record<string, RefSubject.Any>>>(
+function makeStructRef<const Refs extends Readonly<Record<string, RefSubject<any, any, any>>>>(
   refs: Refs,
 ): RefSubjectStructFrom<Refs> {
-  return new RefSubjectStruct(refs) as any;
-}
-
-class RefSubjectStruct<const Refs extends Readonly<Record<string, RefSubject.Any>>>
-  extends YieldableFx<
-    {
-      readonly [K in keyof Refs]: Success<Refs[K]>;
-    },
-    Error<Refs[keyof Refs]>,
-    Services<Refs[keyof Refs]> | Scope.Scope,
-    {
-      readonly [K in keyof Refs]: Success<Refs[K]>;
-    },
-    Error<Refs[keyof Refs]>,
-    Services<Refs[keyof Refs]>
-  >
-  implements
-    RefSubject<
-      {
-        readonly [K in keyof Refs]: Success<Refs[K]>;
-      },
-      Error<Refs[keyof Refs]>,
-      Services<Refs[keyof Refs]>
-    >
-{
-  readonly [ComputedTypeId]: ComputedTypeId = ComputedTypeId;
-  readonly [RefSubjectTypeId]: RefSubjectTypeId = RefSubjectTypeId;
-
-  readonly version: Effect.Effect<number, Error<Refs[keyof Refs]>, Services<Refs[keyof Refs]>>;
-  readonly interrupt: Effect.Effect<void, never, Services<Refs[keyof Refs]>>;
-  readonly subscriberCount: Effect.Effect<number, never, Services<Refs[keyof Refs]>>;
-
-  private versioned: Versioned.Versioned<
-    Services<Refs[keyof Refs]>,
-    Error<Refs[keyof Refs]>,
-    { readonly [K in keyof Refs]: Success<Refs[K]> },
-    Error<Refs[keyof Refs]>,
-    Services<Refs[keyof Refs]>,
-    { readonly [K in keyof Refs]: Success<Refs[K]> },
-    Error<Refs[keyof Refs]>,
-    Services<Refs[keyof Refs]>
-  >;
-
-  private getSetDelete: GetSetDelete<
-    { readonly [K in keyof Refs]: Success<Refs[K]> },
-    Error<Refs[keyof Refs]>,
-    Services<Refs[keyof Refs]>
-  >;
-
-  readonly refs: Refs;
-
-  constructor(refs: Refs) {
-    super();
-
-    this.refs = refs;
-    const keys = Object.keys(refs);
-    const current = Effect.map(
-      Effect.all(
-        keys.map((key) => sampleRefSubject(refs[key] as RefSubject.Any)),
-        UNBOUNDED,
-      ),
-      (values) => Object.fromEntries(keys.map((key, index) => [key, values[index]])),
-    );
-    this.versioned = (
-      keys.length > 0 && getStructTransactionAccess(refs)
-        ? makeCompositeVersioned(Object.values(refs), current)
-        : versionedInContext(() => Versioned.hold(Versioned.struct(refs)))
-    ) as any;
-    this.version = this.versioned.version;
-    this.interrupt = Effect.all(
-      Object.values(refs).map((r) => r.interrupt),
-      UNBOUNDED,
-    );
-    this.subscriberCount = Effect.map(
-      Effect.all(
-        Object.values(refs).map((r) => r.subscriberCount),
-        UNBOUNDED,
-      ),
-      Array.reduce(0, sum),
-    );
-
-    this.getSetDelete = {
-      get: this.versioned,
-      set: (a) =>
-        Effect.all(
-          Object.keys(refs).map((k) => set(refs[k] as any, a[k])),
-          UNBOUNDED,
-        ) as any,
-      delete: Effect.map(
-        Effect.all(
-          Object.values(refs).map((r) => reset(r as any)),
-          UNBOUNDED,
-        ),
-        Option.all,
-      ) as any,
-    };
-
-    this.updates = this.updates.bind(this);
-    this.onFailure = this.onFailure.bind(this);
-    this.onSuccess = this.onSuccess.bind(this);
-  }
-
-  run<R3 = never>(
-    sink: Sink.Sink<{ readonly [K in keyof Refs]: Success<Refs[K]> }, Error<Refs[keyof Refs]>, R3>,
-  ): Effect.Effect<unknown, never, Services<Refs[keyof Refs]> | Scope.Scope | R3> {
-    return this.versioned.run(sink as any) as any;
-  }
-
-  toEffect() {
-    return this.versioned;
-  }
-
-  updates<E2, R2, C>(
-    run: (
-      ref: GetSetDelete<
-        {
-          readonly [K in keyof Refs]: Success<Refs[K]>;
-        },
-        Error<Refs[keyof Refs]>,
-        Services<Refs[keyof Refs]>
-      >,
-    ) => Effect.Effect<C, E2, R2>,
-  ): Effect.Effect<C, Error<Refs[keyof Refs]> | E2, Services<Refs[keyof Refs]> | R2> {
-    const accessEffect = getTransactionAccess(this);
-    return accessEffect
-      ? Effect.flatMap(accessEffect, (transactionAccess) =>
-          Option.isSome(transactionAccess)
-            ? runTransaction<C, Error<Refs[keyof Refs]> | E2, Services<Refs[keyof Refs]> | R2>(
-                transactionAccess.value,
-                run as any,
-              )
-            : Effect.suspend(() => run(this.getSetDelete)),
-        )
-      : Effect.suspend(() => run(this.getSetDelete));
-  }
-
-  onFailure(
-    cause: Cause.Cause<Error<Refs[keyof Refs]>>,
-  ): Effect.Effect<unknown, never, Services<Refs[keyof Refs]>> {
-    return Effect.all(Object.values(this.refs).map((ref) => ref.onFailure(cause as any)));
-  }
-
-  onSuccess(value: { readonly [K in keyof Refs]: Success<Refs[K]> }): Effect.Effect<
-    unknown,
-    never,
-    Services<Refs[keyof Refs]>
-  > {
-    return Effect.catchCause(this.getSetDelete.set(value), (c) => this.onFailure(c));
-  }
+  const keys = Object.keys(refs);
+  return new CompositeRef(
+    Object.values(refs),
+    (values) =>
+      Object.fromEntries(keys.map((key, i) => [key, values[i]])) as RefSubjectValues<Refs>,
+    (value) => keys.map((key) => value[key]),
+  );
 }
 
 function makeStructComputed<const Refs extends Readonly<Record<string, Computed<any, any, any>>>>(

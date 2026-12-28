@@ -553,10 +553,15 @@ export function hydrate<S extends Schema.Top, E = never, R = never>(
     const initializeForCurrentBehavior = Effect.flatMap(CurrentComputedBehavior, (behavior) =>
       behavior === "one" ? initializer.server : Effect.void,
     );
+    const updates: typeof ref.updates = (run) =>
+      Effect.andThen(initializeForCurrentBehavior, ref.updates(run));
     const hydrationRef = Object.assign(makeHydrationRef([member]), {
       run: <RSink>(sink: Sink.Sink<Schema.Schema.Type<S>, E | Schema.SchemaError, RSink>) =>
         Effect.andThen(initializeForCurrentBehavior, ref.run(sink)),
       toEffect: () => Effect.andThen(initializeForCurrentBehavior, ref),
+      getSetDelete: (concurrency: 1 | "unbounded") =>
+        Effect.andThen(initializeForCurrentBehavior, ref.getSetDelete(concurrency)),
+      updates,
     });
 
     return Object.setPrototypeOf(hydrationRef, ref) as HydratedRefSubject<
